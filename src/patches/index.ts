@@ -789,7 +789,7 @@ export const buildPatchImplementations = (
       fn: c =>
         writePatchesAppliedIndication(
           c,
-          '4.4.0',
+          '4.5.0',
           legacyItems,
           showTweakccVersion,
           showPatchesApplied,

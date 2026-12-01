@@ -7,13 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- Keep tweakcc-patched native binaries when Claude Code re-verifies an installed version, and add `--install-hook` to re-apply customizations in the background after Claude Code replaces the binary
+## [v4.5.0](https://github.com/Piebald-AI/tweakcc/releases/tag/v4.5.0) - 2026-12-01
+
 - Add tmux graphics passthrough patch (#1023) - @gergesh
 - Add patches to skip the workspace trust and development channels dialogs (#1025) - @gergesh
+- Keep tweakcc-patched native binaries when Claude Code re-verifies an installed version, and add `--install-hook` to re-apply customizations in the background after Claude Code replaces the binary (#1039) - @coleleavitt
+- Fix module parse gate rejecting `using` declarations on Node < 24 (#1041) - @coleleavitt
 - Fix memory blowup when patching Claude Code 2.1.310 native binaries (#1053) - @gergesh
 - Never reuse bytes of a linked Bun bytecode payload when patching native binaries (Claude Code 2.1.310+) (#1056) - @coleleavitt
 - Fall back to the previous version's prompt data until prompts for a new Claude Code version are published, instead of skipping all prompt customizations (#1060) - @coleleavitt
+- Add fix-input-task-list-overflow patch (#1073) - @VitalyOstanin
+- Reserve only the visible task list height in fullscreen input (#1074) - @VitalyOstanin
 - Fix native patching for Claude Code 2.1.327 (#1077) - @gtkpad
+- Skip plain-text REPL declarations in template escape test (#1079) - @mike1858
 - Add opt-in patch to keep /voice, /remote-control and cloud session commands working with a custom ANTHROPIC_BASE_URL or ANTHROPIC_AUTH_TOKEN when a claude.ai account is logged in (#1093) - @josefl03
 
 ## [v4.4.0](https://github.com/Piebald-AI/tweakcc/releases/tag/v4.4.0) - 2026-10-10
