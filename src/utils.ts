@@ -185,23 +185,21 @@ export function isValidColorFormat(color: string): boolean {
   }
 
   // Check rgb format: rgb(r, g, b) or rgb(r,g,b)
-  if (/^rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/.test(trimmedColor)) {
-    const rgbMatch = trimmedColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-    if (rgbMatch) {
-      const [, r, g, b] = rgbMatch;
-      return parseInt(r) <= 255 && parseInt(g) <= 255 && parseInt(b) <= 255;
-    }
+  const rgbMatch = trimmedColor.match(
+    /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/
+  );
+  if (rgbMatch) {
+    const [, r, g, b] = rgbMatch;
+    return parseInt(r) <= 255 && parseInt(g) <= 255 && parseInt(b) <= 255;
   }
 
   // Check hsl format: hsl(h, s%, l%) or hsl(h,s%,l%)
-  if (
-    /^hsl\(\s*\d{1,3}\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%\s*\)$/.test(trimmedColor)
-  ) {
-    const hslMatch = trimmedColor.match(/hsl\((\d+),\s*(\d+)%,\s*(\d+)%\)/);
-    if (hslMatch) {
-      const [, h, s, l] = hslMatch;
-      return parseInt(h) <= 360 && parseInt(s) <= 100 && parseInt(l) <= 100;
-    }
+  const hslMatch = trimmedColor.match(
+    /^hsl\(\s*(\d{1,3})\s*,\s*(\d{1,3})%\s*,\s*(\d{1,3})%\s*\)$/
+  );
+  if (hslMatch) {
+    const [, h, s, l] = hslMatch;
+    return parseInt(h) <= 360 && parseInt(s) <= 100 && parseInt(l) <= 100;
   }
 
   return false;
@@ -214,9 +212,12 @@ export function normalizeColorToRgb(color: string): string {
 
   const trimmedColor = color.trim();
 
-  // If already RGB, return as-is
+  // If already RGB, return as-is, unless it has whitespace next to the
+  // parentheses or before a comma, which the rgb() consumers don't tolerate.
   if (trimmedColor.startsWith('rgb(')) {
-    return trimmedColor;
+    return /^rgb\(\d+,\s*\d+,\s*\d+\)$/.test(trimmedColor)
+      ? trimmedColor
+      : trimmedColor.replace(/\s+/g, '');
   }
 
   // Convert hex to RGB
@@ -240,7 +241,9 @@ export function normalizeColorToRgb(color: string): string {
 
   // Convert HSL to RGB
   if (trimmedColor.startsWith('hsl(')) {
-    const hslMatch = trimmedColor.match(/hsl\((\d+),\s*(\d+)%,\s*(\d+)%\)/);
+    const hslMatch = trimmedColor.match(
+      /^hsl\(\s*(\d+)\s*,\s*(\d+)%\s*,\s*(\d+)%\s*\)$/
+    );
     if (hslMatch) {
       const h = parseInt(hslMatch[1]) / 360;
       const s = parseInt(hslMatch[2]) / 100;

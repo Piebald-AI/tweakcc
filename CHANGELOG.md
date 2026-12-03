@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Accept rgb() and hsl() colors with extra whitespace in the color picker - @mokshupadhyay
+
 ## [v4.5.0](https://github.com/Piebald-AI/tweakcc/releases/tag/v4.5.0) - 2026-12-01
 
 - Add tmux graphics passthrough patch (#1023) - @gergesh
