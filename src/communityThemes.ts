@@ -10,6 +10,9 @@ export interface CommunityTheme extends Theme {
 const GITHUB_RAW_BASE =
   'https://raw.githubusercontent.com/Piebald-AI/claude-code-themes/main';
 
+/** Give up on a stalled request instead of leaving the CLI hanging. */
+const FETCH_TIMEOUT_MS = 30_000;
+
 const INDEX_URL = `${GITHUB_RAW_BASE}/index.json`;
 
 // ======================================================================
@@ -28,6 +31,7 @@ export async function fetchCommunityThemeIndex(): Promise<
   debug(`Fetching community theme index from ${INDEX_URL}`);
   const response = await fetch(INDEX_URL, {
     headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(
@@ -42,6 +46,7 @@ export async function fetchCommunityTheme(id: string): Promise<CommunityTheme> {
   debug(`Fetching community theme from ${url}`);
   const response = await fetch(url, {
     headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(

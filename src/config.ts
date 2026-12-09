@@ -377,6 +377,7 @@ export const fetchConfigFromUrl = async (
         Accept: 'application/json',
         'User-Agent': 'tweakcc',
       },
+      signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
