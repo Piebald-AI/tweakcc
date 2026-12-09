@@ -3,6 +3,9 @@ import * as path from 'path';
 import type { StringsFile } from './systemPromptSync';
 import { PROMPT_CACHE_DIR } from './config';
 
+/** Give up on a stalled download instead of leaving the CLI hanging. */
+const FETCH_TIMEOUT_MS = 30_000;
+
 /** tweakcc has not published prompt data for this Claude Code version (yet). */
 export class PromptsNotPublishedError extends Error {
   constructor(version: string) {
@@ -37,7 +40,9 @@ export async function downloadStringsFile(
 
   try {
     // Fetch the file from GitHub
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
 
     if (response.status === 404) {
       throw new PromptsNotPublishedError(version);

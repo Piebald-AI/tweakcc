@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Time out stalled network requests after 30 seconds instead of hanging (#1104) - @ofri-peretz
+
 ## [v4.5.0](https://github.com/Piebald-AI/tweakcc/releases/tag/v4.5.0) - 2026-12-01
 
 - Add tmux graphics passthrough patch (#1023) - @gergesh
