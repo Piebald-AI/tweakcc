@@ -50,6 +50,7 @@ vi.mock('../nativeInstallationLoader', () => ({
   extractNativeInstallationModules: vi.fn(),
   repackNativeInstallation: vi.fn(),
   repackNativeInstallationModuleGraph: vi.fn(),
+  throwIfAotCompiledNativeInstallation: vi.fn(),
 }));
 vi.mock('./systemPrompts', () => ({
   applySystemPrompts: vi.fn(async (input: string | string[]) => ({

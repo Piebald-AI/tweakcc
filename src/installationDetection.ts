@@ -12,6 +12,7 @@ import {
 import {
   extractClaudeJsFromNativeInstallation,
   resolveNixBinaryWrapper,
+  throwIfAotCompiledNativeInstallation,
 } from './nativeInstallationLoader';
 import { CLIJS_SEARCH_PATHS, NATIVE_SEARCH_PATHS } from './installationPaths';
 import { CONFIG_FILE, updateConfigFile } from './config';
@@ -353,6 +354,7 @@ async function extractVersionFromNativeBinary(
     await extractClaudeJsFromNativeInstallation(binaryPath);
 
   if (!claudeJsBuffer) {
+    await throwIfAotCompiledNativeInstallation(binaryPath);
     throw new Error(`Could not extract JS from native binary: ${binaryPath}`);
   }
 
