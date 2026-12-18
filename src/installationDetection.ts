@@ -481,6 +481,32 @@ export async function collectCandidates(
   return sortedCandidates;
 }
 
+/**
+ * A versioned native path such as ~/.local/share/claude/versions/2.1.351 takes
+ * its version from the filename, so discovery never reads its contents and an
+ * ahead-of-time compiled build there can become a candidate. Checking every
+ * versioned build during discovery would extract each one in full, so only the
+ * candidate actually being used is checked.
+ */
+async function throwIfSelectedCandidateIsAot(
+  candidate: InstallationCandidate
+): Promise<void> {
+  if (
+    candidate.kind !== 'native-binary' ||
+    !extractVersionFromFilename(candidate.path)
+  ) {
+    return;
+  }
+  try {
+    await throwIfAotCompiledNativeInstallation(candidate.path);
+  } catch (error) {
+    if (error instanceof AotCompiledBinaryError) {
+      throw new InstallationDetectionError(error.message);
+    }
+    throw error;
+  }
+}
+
 // ============================================================================
 // Error message formatting
 // ============================================================================
@@ -692,6 +718,7 @@ export async function findClaudeCodeInstallation(
 
   if (candidates.length === 1) {
     const candidate = candidates[0];
+    await throwIfSelectedCandidateIsAot(candidate);
     debug(
       `Using single candidate: ${candidate.path} (${candidate.kind}, v${candidate.version})`
     );
@@ -742,6 +769,7 @@ export function getPendingCandidates(
 export async function selectAndSaveInstallation(
   candidate: InstallationCandidate
 ): Promise<ClaudeCodeInstallationInfo> {
+  await throwIfSelectedCandidateIsAot(candidate);
   debug(`Saving selected installation to config: ${candidate.path}`);
 
   await updateConfigFile(config => {
