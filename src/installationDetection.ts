@@ -14,6 +14,7 @@ import {
   resolveNixBinaryWrapper,
   throwIfAotCompiledNativeInstallation,
 } from './nativeInstallationLoader';
+import { AotCompiledBinaryError } from './aotDetection';
 import { CLIJS_SEARCH_PATHS, NATIVE_SEARCH_PATHS } from './installationPaths';
 import { CONFIG_FILE, updateConfigFile } from './config';
 import {
@@ -409,8 +410,13 @@ export async function extractVersion(
 
 /**
  * Collects all installation candidates from hardcoded search paths.
+ *
+ * @param onAotBuild - Called for each ahead-of-time compiled build found. Such
+ *   a build has no JavaScript to patch, so it is not a candidate.
  */
-export async function collectCandidates(): Promise<InstallationCandidate[]> {
+export async function collectCandidates(
+  onAotBuild?: (error: AotCompiledBinaryError) => void
+): Promise<InstallationCandidate[]> {
   const candidates: InstallationCandidate[] = [];
 
   const seenPaths = new Set<string>();
@@ -462,6 +468,7 @@ export async function collectCandidates(): Promise<InstallationCandidate[]> {
       }
     } catch (error) {
       debug(`collectCandidates: Error checking ${nativePath}:`, error);
+      if (error instanceof AotCompiledBinaryError) onAotBuild?.(error);
     }
   }
 
@@ -669,9 +676,13 @@ export async function findClaudeCodeInstallation(
 
   // 4. Fall back to hardcoded search paths
   debug('Collecting candidates from hardcoded search paths...');
-  const candidates = await collectCandidates();
+  const aotErrors: AotCompiledBinaryError[] = [];
+  const candidates = await collectCandidates(error => aotErrors.push(error));
 
   if (candidates.length === 0) {
+    if (aotErrors.length > 0) {
+      throw new InstallationDetectionError(aotErrors[0].message);
+    }
     if (options.interactive) {
       // Return null to let the UI handle displaying the error
       return null;

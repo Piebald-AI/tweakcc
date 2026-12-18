@@ -7,6 +7,7 @@ import {
   extractNativeInstallationModules,
   repackNativeInstallation,
   repackNativeInstallationModuleGraph,
+  throwIfAotCompiledNativeInstallation,
 } from '../nativeInstallationLoader';
 import {
   writePreventUnsupportedUpdates,
@@ -180,6 +181,19 @@ describe('update guard on code-split native builds', () => {
       expect(repackNativeInstallation).not.toHaveBeenCalled();
     }
   );
+
+  it('checks for an ahead-of-time compiled build when the graph entry is empty', async () => {
+    const graph = twoModules();
+    for (const module of graph.modules) module.contents = Buffer.alloc(0);
+    vi.mocked(extractNativeInstallationModules).mockResolvedValue(graph);
+    vi.mocked(throwIfAotCompiledNativeInstallation).mockRejectedValueOnce(
+      new Error('ahead-of-time compiled')
+    );
+    await expect(applyCustomization(config(), installation)).rejects.toThrow(
+      'ahead-of-time compiled'
+    );
+    expect(repackNativeInstallationModuleGraph).not.toHaveBeenCalled();
+  });
 
   it('patches every module the guard changes and reports it applied', async () => {
     vi.mocked(writePreventUnsupportedUpdatesModules).mockImplementation(

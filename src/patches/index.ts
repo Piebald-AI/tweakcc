@@ -1263,6 +1263,9 @@ export const applyCustomization = async (
 
     const graph = await extractNativeInstallationModules(pathToExtractFrom);
     if (graph && graph.modules.length > 1) {
+      if (!graph.modules[graph.entryPointIndex]?.contents.length) {
+        await throwIfAotCompiledNativeInstallation(pathToExtractFrom);
+      }
       nativeGraph = graph;
     } else {
       const claudeJsBuffer =
