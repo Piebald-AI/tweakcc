@@ -66,6 +66,7 @@ const config = {
 };
 
 beforeEach(() => {
+  vi.stubEnv('TWEAKCC_CC_INSTALLATION_PATH', undefined);
   vi.mocked(which).mockReset().mockRejectedValue(new Error('not found'));
   vi.mocked(updateConfigFile).mockClear();
   vi.mocked(doesFileExist).mockReset().mockResolvedValue(true);
@@ -82,6 +83,10 @@ beforeEach(() => {
         throw new AotCompiledBinaryError(file, 6);
       }
     });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('discovery of ahead-of-time compiled versioned builds', () => {
@@ -151,10 +156,6 @@ describe.each(['2.1.351', 'claude'])(
       await fs.rm(root, { recursive: true, force: true });
     });
 
-    afterEach(() => {
-      delete process.env.TWEAKCC_CC_INSTALLATION_PATH;
-    });
-
     async function expectRefused(result: Promise<unknown>) {
       await expect(result).rejects.toBeInstanceOf(InstallationDetectionError);
       await expect(result).rejects.toThrow(
@@ -172,7 +173,7 @@ describe.each(['2.1.351', 'claude'])(
     });
 
     it('refuses it from TWEAKCC_CC_INSTALLATION_PATH', async () => {
-      process.env.TWEAKCC_CC_INSTALLATION_PATH = aotBuild;
+      vi.stubEnv('TWEAKCC_CC_INSTALLATION_PATH', aotBuild);
       await expectRefused(
         findClaudeCodeInstallation(config, { interactive: false })
       );
@@ -193,3 +194,16 @@ describe.each(['2.1.351', 'claude'])(
     });
   }
 );
+
+it('passes other errors from a directly chosen build through unchanged', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tweakcc-aot-'));
+  const build = path.join(root, 'claude');
+  await fs.writeFile(build, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]));
+  const failure = new Error('unreadable');
+  vi.mocked(extractClaudeJsFromNativeInstallation).mockRejectedValue(failure);
+  try {
+    await expect(tryDetectInstallation({ path: build })).rejects.toBe(failure);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
