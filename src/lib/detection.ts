@@ -12,7 +12,7 @@ import {
   findClaudeCodeInstallation,
   getPendingCandidates,
   resolvePathToInstallationType,
-  extractVersion,
+  extractSelectedVersion,
   throwIfSelectedInstallationIsAot,
 } from '../installationDetection';
 import { readConfigFile, CONFIG_FILE } from '../config';
@@ -104,8 +104,7 @@ export async function tryDetectInstallation(
     }
 
     // Use the shared version extraction function
-    const version = await extractVersion(resolved.resolvedPath, resolved.kind);
-    await throwIfSelectedInstallationIsAot(
+    const version = await extractSelectedVersion(
       resolved.resolvedPath,
       resolved.kind
     );

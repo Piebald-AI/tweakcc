@@ -488,35 +488,46 @@ export async function collectCandidates(
  * versioned build during discovery would extract each one in full, so only the
  * installation actually being used is checked.
  */
-async function findAotErrorForSelection(
-  installationPath: string,
-  kind: InstallationKind
-): Promise<AotCompiledBinaryError | null> {
-  if (
-    kind !== 'native-binary' ||
-    !extractVersionFromFilename(installationPath)
-  ) {
-    return null;
-  }
-  try {
-    await throwIfAotCompiledNativeInstallation(installationPath);
-    return null;
-  } catch (error) {
-    if (error instanceof AotCompiledBinaryError) return error;
-    throw error;
-  }
-}
-
-/**
- * Throws InstallationDetectionError if the installation being used is a
- * versioned ahead-of-time compiled build. See findAotErrorForSelection.
- */
 export async function throwIfSelectedInstallationIsAot(
   installationPath: string,
   kind: InstallationKind
 ): Promise<void> {
-  const aotError = await findAotErrorForSelection(installationPath, kind);
-  if (aotError) throw new InstallationDetectionError(aotError.message);
+  if (
+    kind !== 'native-binary' ||
+    !extractVersionFromFilename(installationPath)
+  ) {
+    return;
+  }
+  try {
+    await throwIfAotCompiledNativeInstallation(installationPath);
+  } catch (error) {
+    throw toDetectionError(error);
+  }
+}
+
+/**
+ * Extracts the version of an installation that is used as is: one the user
+ * pointed to, or `claude` on PATH. An ahead-of-time compiled build is reported
+ * as an InstallationDetectionError, whatever its filename.
+ */
+export async function extractSelectedVersion(
+  installationPath: string,
+  kind: InstallationKind
+): Promise<string> {
+  let version: string;
+  try {
+    version = await extractVersion(installationPath, kind);
+  } catch (error) {
+    throw toDetectionError(error);
+  }
+  await throwIfSelectedInstallationIsAot(installationPath, kind);
+  return version;
+}
+
+function toDetectionError(error: unknown): unknown {
+  return error instanceof AotCompiledBinaryError
+    ? new InstallationDetectionError(error.message)
+    : error;
 }
 
 // ============================================================================
@@ -628,8 +639,7 @@ export async function findClaudeCodeInstallation(
       );
     }
 
-    const version = await extractVersion(resolved.resolvedPath, resolved.kind);
-    await throwIfSelectedInstallationIsAot(
+    const version = await extractSelectedVersion(
       resolved.resolvedPath,
       resolved.kind
     );
@@ -667,8 +677,7 @@ export async function findClaudeCodeInstallation(
       );
     }
 
-    const version = await extractVersion(resolved.resolvedPath, resolved.kind);
-    await throwIfSelectedInstallationIsAot(
+    const version = await extractSelectedVersion(
       resolved.resolvedPath,
       resolved.kind
     );
@@ -687,10 +696,6 @@ export async function findClaudeCodeInstallation(
     );
   }
 
-  // Ahead-of-time compiled builds found from here on are skipped, and reported
-  // only if no usable installation turns up.
-  const aotErrors: AotCompiledBinaryError[] = [];
-
   // 3. Check PATH via `which` package
   const pathClaudeExe = await getClaudeFromPath();
   if (pathClaudeExe) {
@@ -704,46 +709,31 @@ export async function findClaudeCodeInstallation(
           `Falling back to hardcoded search paths.`
       );
     } else {
-      let version: string | null = null;
-      let aotError: AotCompiledBinaryError | null = null;
-      try {
-        version = await extractVersion(resolved.resolvedPath, resolved.kind);
-        aotError = await findAotErrorForSelection(
-          resolved.resolvedPath,
-          resolved.kind
-        );
-      } catch (error) {
-        if (!(error instanceof AotCompiledBinaryError)) throw error;
-        aotError = error;
+      // This is the installation the user runs, so an ahead-of-time compiled
+      // build here is an error. Falling back would patch a different one.
+      const version = await extractSelectedVersion(
+        resolved.resolvedPath,
+        resolved.kind
+      );
+      if (isDebug() && resolved.kind === 'npm-based') {
+        debug(`SHA256 hash: ${await hashFileInChunks(resolved.resolvedPath)}`);
       }
-      if (aotError || version === null) {
-        debug(
-          `'claude' on PATH at '${resolved.resolvedPath}' is an ahead-of-time compiled build. ` +
-            `Falling back to hardcoded search paths.`
-        );
-        if (aotError) aotErrors.push(aotError);
-      } else {
-        if (isDebug() && resolved.kind === 'npm-based') {
-          debug(
-            `SHA256 hash: ${await hashFileInChunks(resolved.resolvedPath)}`
-          );
-        }
 
-        debug(
-          `Using Claude Code from PATH: ${resolved.resolvedPath} (${resolved.kind}, v${version})`
-        );
-        return toInstallationInfo(
-          resolved.resolvedPath,
-          resolved.kind,
-          version,
-          'path'
-        );
-      }
+      debug(
+        `Using Claude Code from PATH: ${resolved.resolvedPath} (${resolved.kind}, v${version})`
+      );
+      return toInstallationInfo(
+        resolved.resolvedPath,
+        resolved.kind,
+        version,
+        'path'
+      );
     }
   }
 
   // 4. Fall back to hardcoded search paths
   debug('Collecting candidates from hardcoded search paths...');
+  const aotErrors: AotCompiledBinaryError[] = [];
   const candidates = await collectCandidates(error => aotErrors.push(error));
 
   if (candidates.length === 0) {

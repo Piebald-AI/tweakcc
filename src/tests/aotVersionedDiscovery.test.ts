@@ -65,23 +65,26 @@ const config = {
   settings: DEFAULT_SETTINGS,
 };
 
-const AOT_BUILDS = new Set(['/bin/claude', '/versions/2.1.351']);
+beforeEach(() => {
+  vi.mocked(which).mockReset().mockRejectedValue(new Error('not found'));
+  vi.mocked(updateConfigFile).mockClear();
+  vi.mocked(doesFileExist).mockReset().mockResolvedValue(true);
+  vi.mocked(extractClaudeJsFromNativeInstallation)
+    .mockReset()
+    .mockResolvedValue(null);
+  vi.mocked(throwIfAotCompiledNativeInstallation)
+    .mockReset()
+    .mockImplementation(async file => {
+      if (
+        path.basename(file) === 'claude' ||
+        path.basename(file) === '2.1.351'
+      ) {
+        throw new AotCompiledBinaryError(file, 6);
+      }
+    });
+});
 
 describe('discovery of ahead-of-time compiled versioned builds', () => {
-  beforeEach(() => {
-    vi.mocked(throwIfAotCompiledNativeInstallation).mockClear();
-    vi.mocked(updateConfigFile).mockClear();
-    vi.mocked(doesFileExist).mockResolvedValue(true);
-    vi.mocked(extractClaudeJsFromNativeInstallation).mockResolvedValue(null);
-    vi.mocked(throwIfAotCompiledNativeInstallation).mockImplementation(
-      async file => {
-        if (AOT_BUILDS.has(file) || path.basename(file) === '2.1.351') {
-          throw new AotCompiledBinaryError(file, 6);
-        }
-      }
-    );
-  });
-
   it('does not extract versioned builds during discovery', async () => {
     const found: string[] = [];
     const candidates = await collectCandidates(error =>
@@ -129,58 +132,64 @@ describe('discovery of ahead-of-time compiled versioned builds', () => {
   });
 });
 
-// The user points tweakcc at one build directly, so discovery never runs.
-describe('a versioned AOT build chosen directly', () => {
-  const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
-  let versionsDir: string;
-  let aotBuild: string;
+// One build is used as is, so discovery never runs. An unversioned build fails
+// while its version is read, a versioned one only in the check that follows.
+describe.each(['2.1.351', 'claude'])(
+  'an AOT build named %s chosen directly',
+  name => {
+    const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+    let root: string;
+    let aotBuild: string;
 
-  beforeAll(async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tweakcc-aot-'));
-    versionsDir = path.join(root, 'versions');
-    await fs.mkdir(versionsDir);
-    aotBuild = path.join(versionsDir, '2.1.351');
-    await fs.writeFile(aotBuild, ELF);
-  });
-
-  afterAll(async () => {
-    await fs.rm(path.dirname(versionsDir), { recursive: true, force: true });
-  });
-
-  afterEach(() => {
-    delete process.env.TWEAKCC_CC_INSTALLATION_PATH;
-  });
-
-  it('refuses it from ccInstallationPath', async () => {
-    const result = findClaudeCodeInstallation(
-      { ...config, ccInstallationPath: aotBuild },
-      { interactive: false }
-    );
-    await expect(result).rejects.toBeInstanceOf(InstallationDetectionError);
-    await expect(result).rejects.toThrow('ahead-of-time compiled');
-  });
-
-  it('refuses it from TWEAKCC_CC_INSTALLATION_PATH', async () => {
-    process.env.TWEAKCC_CC_INSTALLATION_PATH = aotBuild;
-    const result = findClaudeCodeInstallation(config, { interactive: false });
-    await expect(result).rejects.toThrow('ahead-of-time compiled');
-  });
-
-  it('skips it on PATH and falls back to the search paths', async () => {
-    vi.mocked(which).mockResolvedValueOnce(aotBuild as never);
-    vi.mocked(doesFileExist).mockImplementation(
-      async file => file === '/versions/2.1.348'
-    );
-    const info = await findClaudeCodeInstallation(config, {
-      interactive: false,
+    beforeAll(async () => {
+      root = await fs.mkdtemp(path.join(os.tmpdir(), 'tweakcc-aot-'));
+      aotBuild = path.join(root, name);
+      await fs.writeFile(aotBuild, ELF);
     });
-    expect(info?.nativeInstallationPath).toBe('/versions/2.1.348');
-    expect(info?.source).toBe('search-paths');
-  });
 
-  it('refuses it as an explicit path to the library', async () => {
-    await expect(tryDetectInstallation({ path: aotBuild })).rejects.toThrow(
-      'ahead-of-time compiled'
-    );
-  });
-});
+    afterAll(async () => {
+      await fs.rm(root, { recursive: true, force: true });
+    });
+
+    afterEach(() => {
+      delete process.env.TWEAKCC_CC_INSTALLATION_PATH;
+    });
+
+    async function expectRefused(result: Promise<unknown>) {
+      await expect(result).rejects.toBeInstanceOf(InstallationDetectionError);
+      await expect(result).rejects.toThrow(
+        `${aotBuild} is an ahead-of-time compiled Claude Code build`
+      );
+    }
+
+    it('refuses it from ccInstallationPath', async () => {
+      await expectRefused(
+        findClaudeCodeInstallation(
+          { ...config, ccInstallationPath: aotBuild },
+          { interactive: false }
+        )
+      );
+    });
+
+    it('refuses it from TWEAKCC_CC_INSTALLATION_PATH', async () => {
+      process.env.TWEAKCC_CC_INSTALLATION_PATH = aotBuild;
+      await expectRefused(
+        findClaudeCodeInstallation(config, { interactive: false })
+      );
+    });
+
+    it('refuses it on PATH even if another installation is usable', async () => {
+      vi.mocked(which).mockResolvedValue(aotBuild as never);
+      vi.mocked(doesFileExist).mockImplementation(
+        async file => file === '/versions/2.1.348'
+      );
+      await expectRefused(
+        findClaudeCodeInstallation(config, { interactive: false })
+      );
+    });
+
+    it('refuses it as an explicit path to the library', async () => {
+      await expectRefused(tryDetectInstallation({ path: aotBuild }));
+    });
+  }
+);
