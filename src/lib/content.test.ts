@@ -10,6 +10,7 @@ import type { NativeBunGraph } from '../nativeInstallation';
 vi.mock('../nativeInstallationLoader', () => ({
   extractNativeInstallationModules: vi.fn(),
   repackNativeInstallationModuleGraph: vi.fn(),
+  throwIfAotCompiledNativeInstallation: vi.fn(),
 }));
 
 const installation = {

@@ -17,6 +17,7 @@ import {
   extractNativeInstallationModules,
   repackNativeInstallation,
   repackNativeInstallationModuleGraph,
+  throwIfAotCompiledNativeInstallation,
 } from '../nativeInstallationLoader';
 import { DEFAULT_SETTINGS } from '../defaultSettings';
 import {
@@ -1262,12 +1263,16 @@ export const applyCustomization = async (
 
     const graph = await extractNativeInstallationModules(pathToExtractFrom);
     if (graph && graph.modules.length > 1) {
+      if (!graph.modules[graph.entryPointIndex]?.contents.length) {
+        await throwIfAotCompiledNativeInstallation(pathToExtractFrom);
+      }
       nativeGraph = graph;
     } else {
       const claudeJsBuffer =
         await extractClaudeJsFromNativeInstallation(pathToExtractFrom);
 
       if (!claudeJsBuffer) {
+        await throwIfAotCompiledNativeInstallation(pathToExtractFrom);
         throw new Error('Failed to extract claude.js from native installation');
       }
 

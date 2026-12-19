@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Report ahead-of-time compiled native builds, whose JavaScript module records are all empty, instead of failing to extract JS or unpacking an empty file (#1106) - @0xdhx
+
 ## [v4.5.0](https://github.com/Piebald-AI/tweakcc/releases/tag/v4.5.0) - 2026-12-01
 
 - Add tmux graphics passthrough patch (#1023) - @gergesh

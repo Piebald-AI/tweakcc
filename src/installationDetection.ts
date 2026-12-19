@@ -12,7 +12,9 @@ import {
 import {
   extractClaudeJsFromNativeInstallation,
   resolveNixBinaryWrapper,
+  throwIfAotCompiledNativeInstallation,
 } from './nativeInstallationLoader';
+import { AotCompiledBinaryError } from './aotDetection';
 import { CLIJS_SEARCH_PATHS, NATIVE_SEARCH_PATHS } from './installationPaths';
 import { CONFIG_FILE, updateConfigFile } from './config';
 import {
@@ -353,6 +355,7 @@ async function extractVersionFromNativeBinary(
     await extractClaudeJsFromNativeInstallation(binaryPath);
 
   if (!claudeJsBuffer) {
+    await throwIfAotCompiledNativeInstallation(binaryPath);
     throw new Error(`Could not extract JS from native binary: ${binaryPath}`);
   }
 
@@ -407,8 +410,13 @@ export async function extractVersion(
 
 /**
  * Collects all installation candidates from hardcoded search paths.
+ *
+ * @param onAotBuild - Called for each ahead-of-time compiled build found. Such
+ *   a build has no JavaScript to patch, so it is not a candidate.
  */
-export async function collectCandidates(): Promise<InstallationCandidate[]> {
+export async function collectCandidates(
+  onAotBuild?: (error: AotCompiledBinaryError) => void
+): Promise<InstallationCandidate[]> {
   const candidates: InstallationCandidate[] = [];
 
   const seenPaths = new Set<string>();
@@ -460,6 +468,7 @@ export async function collectCandidates(): Promise<InstallationCandidate[]> {
       }
     } catch (error) {
       debug(`collectCandidates: Error checking ${nativePath}:`, error);
+      if (error instanceof AotCompiledBinaryError) onAotBuild?.(error);
     }
   }
 
@@ -470,6 +479,58 @@ export async function collectCandidates(): Promise<InstallationCandidate[]> {
   );
 
   return sortedCandidates;
+}
+
+/**
+ * A versioned native path such as ~/.local/share/claude/versions/2.1.351 takes
+ * its version from the filename, so its contents are never read and an
+ * ahead-of-time compiled build there passes version detection. Checking every
+ * versioned build during discovery would extract each one in full, so only the
+ * installation actually being used is checked.
+ */
+export async function throwIfSelectedInstallationIsAot(
+  installationPath: string,
+  kind: InstallationKind
+): Promise<void> {
+  if (
+    kind !== 'native-binary' ||
+    !extractVersionFromFilename(installationPath)
+  ) {
+    return;
+  }
+  try {
+    // Reading the entry module is much cheaper than parsing the module table.
+    const entry = await extractClaudeJsFromNativeInstallation(installationPath);
+    if (entry && entry.length > 0) return;
+    await throwIfAotCompiledNativeInstallation(installationPath);
+  } catch (error) {
+    throw toDetectionError(error);
+  }
+}
+
+/**
+ * Extracts the version of an installation that is used as is: one the user
+ * pointed to, or `claude` on PATH. An ahead-of-time compiled build is reported
+ * as an InstallationDetectionError, whatever its filename.
+ */
+export async function extractSelectedVersion(
+  installationPath: string,
+  kind: InstallationKind
+): Promise<string> {
+  let version: string;
+  try {
+    version = await extractVersion(installationPath, kind);
+  } catch (error) {
+    throw toDetectionError(error);
+  }
+  await throwIfSelectedInstallationIsAot(installationPath, kind);
+  return version;
+}
+
+function toDetectionError(error: unknown): unknown {
+  return error instanceof AotCompiledBinaryError
+    ? new InstallationDetectionError(error.message)
+    : error;
 }
 
 // ============================================================================
@@ -581,7 +642,10 @@ export async function findClaudeCodeInstallation(
       );
     }
 
-    const version = await extractVersion(resolved.resolvedPath, resolved.kind);
+    const version = await extractSelectedVersion(
+      resolved.resolvedPath,
+      resolved.kind
+    );
     if (isDebug() && resolved.kind === 'npm-based') {
       debug(`SHA256 hash: ${await hashFileInChunks(resolved.resolvedPath)}`);
     }
@@ -616,7 +680,10 @@ export async function findClaudeCodeInstallation(
       );
     }
 
-    const version = await extractVersion(resolved.resolvedPath, resolved.kind);
+    const version = await extractSelectedVersion(
+      resolved.resolvedPath,
+      resolved.kind
+    );
     if (isDebug() && resolved.kind === 'npm-based') {
       debug(`SHA256 hash: ${await hashFileInChunks(resolved.resolvedPath)}`);
     }
@@ -645,7 +712,9 @@ export async function findClaudeCodeInstallation(
           `Falling back to hardcoded search paths.`
       );
     } else {
-      const version = await extractVersion(
+      // This is the installation the user runs, so an ahead-of-time compiled
+      // build here is an error. Falling back would patch a different one.
+      const version = await extractSelectedVersion(
         resolved.resolvedPath,
         resolved.kind
       );
@@ -667,9 +736,13 @@ export async function findClaudeCodeInstallation(
 
   // 4. Fall back to hardcoded search paths
   debug('Collecting candidates from hardcoded search paths...');
-  const candidates = await collectCandidates();
+  const aotErrors: AotCompiledBinaryError[] = [];
+  const candidates = await collectCandidates(error => aotErrors.push(error));
 
   if (candidates.length === 0) {
+    if (aotErrors.length > 0) {
+      throw new InstallationDetectionError(aotErrors[0].message);
+    }
     if (options.interactive) {
       // Return null to let the UI handle displaying the error
       return null;
@@ -679,6 +752,7 @@ export async function findClaudeCodeInstallation(
 
   if (candidates.length === 1) {
     const candidate = candidates[0];
+    await throwIfSelectedInstallationIsAot(candidate.path, candidate.kind);
     debug(
       `Using single candidate: ${candidate.path} (${candidate.kind}, v${candidate.version})`
     );
@@ -729,6 +803,7 @@ export function getPendingCandidates(
 export async function selectAndSaveInstallation(
   candidate: InstallationCandidate
 ): Promise<ClaudeCodeInstallationInfo> {
+  await throwIfSelectedInstallationIsAot(candidate.path, candidate.kind);
   debug(`Saving selected installation to config: ${candidate.path}`);
 
   await updateConfigFile(config => {
