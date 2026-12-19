@@ -499,6 +499,9 @@ export async function throwIfSelectedInstallationIsAot(
     return;
   }
   try {
+    // Reading the entry module is much cheaper than parsing the module table.
+    const entry = await extractClaudeJsFromNativeInstallation(installationPath);
+    if (entry && entry.length > 0) return;
     await throwIfAotCompiledNativeInstallation(installationPath);
   } catch (error) {
     throw toDetectionError(error);

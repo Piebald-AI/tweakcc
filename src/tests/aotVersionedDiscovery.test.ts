@@ -135,6 +135,19 @@ describe('discovery of ahead-of-time compiled versioned builds', () => {
     expect(info.version).toBe('2.1.348');
     expect(updateConfigFile).toHaveBeenCalledOnce();
   });
+
+  it('reads the entry module of a selected build before its module table', async () => {
+    vi.mocked(extractClaudeJsFromNativeInstallation).mockResolvedValue(
+      Buffer.from('// embedded JavaScript')
+    );
+    await selectAndSaveInstallation({
+      path: '/versions/2.1.348',
+      kind: 'native-binary',
+      version: '2.1.348',
+    });
+    expect(throwIfAotCompiledNativeInstallation).not.toHaveBeenCalled();
+    expect(updateConfigFile).toHaveBeenCalledOnce();
+  });
 });
 
 // One build is used as is, so discovery never runs. An unversioned build fails
