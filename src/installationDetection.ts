@@ -1,5 +1,7 @@
 import path from 'path';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { promisify } from 'node:util';
 import which from 'which';
 
 import {
@@ -11,6 +13,7 @@ import {
 } from './utils';
 import {
   extractClaudeJsFromNativeInstallation,
+  isAotCompiled,
   resolveNixBinaryWrapper,
 } from './nativeInstallationLoader';
 import { CLIJS_SEARCH_PATHS, NATIVE_SEARCH_PATHS } from './installationPaths';
@@ -349,6 +352,14 @@ async function extractVersionFromJsFile(cliPath: string): Promise<string> {
 async function extractVersionFromNativeBinary(
   binaryPath: string
 ): Promise<string> {
+  if (await isAotCompiled(binaryPath)) {
+    const { stdout } = await promisify(execFile)(binaryPath, ['--version']);
+    const version = stdout.match(/^\d+\.\d+\.\d+/)?.[0];
+    if (!version)
+      throw new Error(`Unexpected --version output from ${binaryPath}`);
+    return version;
+  }
+
   const claudeJsBuffer =
     await extractClaudeJsFromNativeInstallation(binaryPath);
 

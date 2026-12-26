@@ -25,6 +25,9 @@ vi.mock('../systemPromptSync', () => ({
   displaySyncResults: vi.fn(),
 }));
 vi.mock('../installationDetection', () => ({ extractVersion: vi.fn() }));
+vi.mock('../nativeInstallationLoader', () => ({
+  isAotCompiled: async () => false,
+}));
 vi.mock('../installationBackup', () => ({
   backupClijs: vi.fn(),
   backupNativeBinary: vi.fn(),

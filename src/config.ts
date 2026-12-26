@@ -75,6 +75,10 @@ export const getConfigDir = (): string => {
 };
 
 // Constants.
+/** Where Claude Code keeps its own settings, skills and plugins. */
+export const getClaudeConfigDir = (): string =>
+  process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude');
+
 export const CONFIG_DIR = getConfigDir();
 export const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 export const CLIJS_BACKUP_FILE = path.join(CONFIG_DIR, 'cli.js.backup');

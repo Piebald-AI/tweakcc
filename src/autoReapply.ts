@@ -1,10 +1,9 @@
 import { spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
-import { CONFIG_DIR, CONFIG_FILE } from './config';
+import { CONFIG_DIR, CONFIG_FILE, getClaudeConfigDir } from './config';
 import { isRecordedBinary, readAppliedRecord } from './appliedRecord';
 import { findClaudeCodeInstallation } from './installationDetection';
 import { TweakccConfig } from './types';
@@ -40,10 +39,7 @@ interface ClaudeSettings {
 }
 
 const claudeSettingsFile = () =>
-  path.join(
-    process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude'),
-    'settings.json'
-  );
+  path.join(getClaudeConfigDir(), 'settings.json');
 
 const isTweakccHook = (hook: HookCommand) =>
   !!hook.command?.endsWith(` ${CHECK_FLAG}`);

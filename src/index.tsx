@@ -29,7 +29,7 @@ import {
   getSystemPromptDefinitions,
 } from './systemPromptSync';
 import { migrateConfigIfNeeded } from './migration';
-import { completeStartupCheck, startupCheck } from './startup';
+import { completeStartupCheck, restoreOriginal, startupCheck } from './startup';
 import {
   formatNotFoundError,
   InstallationDetectionError,
@@ -48,12 +48,8 @@ import {
   askYesNo,
 } from './commands';
 import { getPlannedPatches, printApplyPlan } from './applyPlan';
-import {
-  restoreClijsFromBackup,
-  restoreNativeBinaryFromBackup,
-} from './installationBackup';
+import { applyAsMod, MOD_PATCH_IDS } from './mod/generate';
 import { clearAllAppliedHashes } from './systemPromptHashIndex';
-import { clearAppliedRecord } from './appliedRecord';
 import {
   installSessionStartHook,
   removeSessionStartHook,
@@ -451,7 +447,7 @@ async function handleApplyMode(
       ccInstInfo.version,
       patchFilter,
       !!ccInstInfo.nativeInstallationPath
-    );
+    ).filter(({ id }) => !ccInstInfo.isAotCompiled || MOD_PATCH_IDS.has(id));
     printApplyPlan(planned, {
       configSource,
       patchFilter,
@@ -505,11 +501,8 @@ async function handleApplyMode(
 
     // Apply the customizations
     console.log('Applying customizations...');
-    const { results } = await applyCustomization(
-      config,
-      ccInstInfo,
-      patchFilter
-    );
+    const apply = ccInstInfo.isAotCompiled ? applyAsMod : applyCustomization;
+    const { results } = await apply(config, ccInstInfo, patchFilter);
 
     // Print patch results
     printPatchResults(results, patchFilter);
@@ -600,15 +593,12 @@ async function handleRestoreMode(): Promise<void> {
     console.log(`Version: ${ccInstInfo.version}`);
 
     // Restore from backup based on installation type
-    console.log('Restoring from backup...');
-    let restored: boolean;
-    if (ccInstInfo.nativeInstallationPath) {
-      restored = await restoreNativeBinaryFromBackup(ccInstInfo);
-    } else {
-      restored = await restoreClijsFromBackup(ccInstInfo);
-    }
-
-    if (!restored) {
+    console.log('Restoring...');
+    if (!(await restoreOriginal(ccInstInfo))) {
+      if (ccInstInfo.isAotCompiled) {
+        console.log('Nothing to restore: no tweakcc mod is installed.');
+        process.exit(0);
+      }
       console.error(
         chalk.red('No backup found. Cannot restore original Claude Code.')
       );
@@ -622,8 +612,6 @@ async function handleRestoreMode(): Promise<void> {
 
     // Clear all applied hashes since we're restoring to defaults
     await clearAllAppliedHashes();
-    // The restored binary is stock; nothing tweakcc wrote is left to keep.
-    await clearAppliedRecord();
 
     // Update config to mark changes as not applied
     await updateConfigFile(config => {

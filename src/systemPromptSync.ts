@@ -893,7 +893,7 @@ ${upstreamDiffHtml}      </div>
  * substitution; #922 records three attempts at a second, divergent copy, all of
  * which desynchronised against this one.
  */
-const interpolationSpans = (
+export const interpolationSpans = (
   content: string
 ): { start: number; end: number }[] => {
   const spans: { start: number; end: number }[] = [];
@@ -1149,15 +1149,26 @@ export const syncSystemPrompts = async (
 const EARLIER_PATCH_VERSIONS = 10;
 
 /**
+ * The last Claude Code release that contained JavaScript to extract prompts
+ * from. Always tried, because later releases can be any number of versions on.
+ */
+const LAST_EXTRACTED_VERSION = '2.1.337';
+
+/**
  * The prompts file of the newest earlier Claude Code version: one of the
- * previous patch versions (cached or published), else the newest cached file.
+ * previous patch versions or LAST_EXTRACTED_VERSION (cached or published), else
+ * the newest cached file.
  */
 const findEarlierStringsFile = async (
   version: string
 ): Promise<{ version: string; file: StringsFile } | null> => {
   const [major, minor, patch] = version.split('.').map(Number);
-  for (let p = patch - 1; p >= 0 && p >= patch - EARLIER_PATCH_VERSIONS; p--) {
-    const earlier = `${major}.${minor}.${p}`;
+  const candidates: string[] = [];
+  for (let p = patch - 1; p >= 0 && p >= patch - EARLIER_PATCH_VERSIONS; p--)
+    candidates.push(`${major}.${minor}.${p}`);
+  if (compareVersions(version, LAST_EXTRACTED_VERSION) > 0)
+    candidates.push(LAST_EXTRACTED_VERSION);
+  for (const earlier of candidates) {
     try {
       return { version: earlier, file: await downloadStringsFile(earlier) };
     } catch (error) {

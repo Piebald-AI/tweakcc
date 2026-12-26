@@ -5,6 +5,9 @@ import {
   findClaudeCodeInstallation,
   getPendingCandidates,
 } from './installationDetection';
+import { clearAppliedRecord } from './appliedRecord';
+import { removeMod } from './mod/generate';
+import { isAotCompiled } from './nativeInstallationLoader';
 import { doesFileExist } from './utils';
 import {
   CLIJS_BACKUP_FILE,
@@ -26,6 +29,8 @@ import {
   backupClijs,
   backupNativeBinary,
   isOfficialReleaseBinary,
+  restoreClijsFromBackup,
+  restoreNativeBinaryFromBackup,
 } from './installationBackup';
 
 export interface StartupCheckResult {
@@ -86,6 +91,21 @@ export async function completeStartupCheck(
       // Error already logged with chalk.red in syncSystemPrompts
       // Continue with startup check even if prompt sync fails
     }
+  }
+
+  if (ccInstInfo.nativeInstallationPath) {
+    ccInstInfo.isAotCompiled = await isAotCompiled(
+      ccInstInfo.nativeInstallationPath
+    );
+    // tweakcc never writes to these builds, so there is nothing to back up,
+    // and an update leaves the customizations in place.
+    if (ccInstInfo.isAotCompiled)
+      return {
+        wasUpdated: false,
+        oldVersion: null,
+        newVersion: null,
+        ccInstInfo,
+      };
   }
 
   const realVersion = ccInstInfo.version;
@@ -159,6 +179,20 @@ export async function completeStartupCheck(
     newVersion: null,
     ccInstInfo,
   };
+}
+
+/** Undoes everything tweakcc applied; false when there is nothing to undo. */
+export async function restoreOriginal(
+  ccInstInfo: ClaudeCodeInstallationInfo
+): Promise<boolean> {
+  const restored = ccInstInfo.isAotCompiled
+    ? await removeMod()
+    : ccInstInfo.nativeInstallationPath
+      ? await restoreNativeBinaryFromBackup(ccInstInfo)
+      : await restoreClijsFromBackup(ccInstInfo);
+  // What is installed now is stock; nothing tweakcc wrote is left to keep.
+  if (restored) await clearAppliedRecord();
+  return restored;
 }
 
 export const createExampleConfigIfMissing = async (

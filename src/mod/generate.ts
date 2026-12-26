@@ -1,0 +1,457 @@
+/**
+ * Applies customizations to machine-code builds of Claude Code (2.1.339+) by
+ * writing a mod, a plugin that Claude Code loads into every session. The
+ * program itself stays untouched, so a Claude Code update keeps the
+ * customizations and undoing them means deleting one folder.
+ */
+
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import chalk from 'chalk';
+import { diffLines } from 'diff';
+
+import { recordAppliedBinary } from '../appliedRecord';
+import { getPlannedPatches } from '../applyPlan';
+import { getClaudeConfigDir, updateConfigFile } from '../config';
+import { DEFAULT_SETTINGS } from '../defaultSettings';
+import {
+  ApplyCustomizationResult,
+  PatchGroup,
+  PatchResult,
+} from '../patches/index';
+import { InstallationDetectionError } from '../installationDetection';
+import { computeMD5Hash, setAppliedHash } from '../systemPromptHashIndex';
+import {
+  interpolationSpans,
+  loadSystemPromptsWithRegex,
+  reconstructContentFromPieces,
+} from '../systemPromptSync';
+import {
+  ClaudeCodeInstallationInfo,
+  Settings,
+  Theme,
+  TweakccConfig,
+} from '../types';
+import type { ModData, PromptEdit, Swap, Token } from './runtime';
+
+const MOD_NAME = 'tweakcc';
+
+/** The patches that have a counterpart in the mod. */
+export const MOD_PATCH_IDS: ReadonlySet<string> = new Set([
+  'themes',
+  'thinking-verbs',
+  'thinker-format',
+  'toolsets',
+]);
+
+/**
+ * Text shorter than this is not searched for: it could turn up in the middle
+ * of an unrelated prompt.
+ */
+const MIN_LITERAL_CHARS = 20;
+
+// ============================================================================
+// Prompt edits
+// ============================================================================
+
+const ESCAPES: Record<string, string> = { n: '\n', r: '\r', t: '\t' };
+
+/**
+ * Prompt files keep the JavaScript escapes of the source they were extracted
+ * from, but a mod sees the finished text, so `\`` has to become a backtick.
+ */
+const decodeEscapes = (text: string): string =>
+  text.replace(
+    /\\(?:u([0-9a-fA-F]{4})|([nrt`$\\]))/g,
+    (_, code: string | undefined, char: string) =>
+      code ? String.fromCharCode(parseInt(code, 16)) : (ESCAPES[char] ?? char)
+  );
+
+type Segment = { text: string } | { expression: string };
+
+/** Splits a prompt body into literal text and `${...}` expressions. */
+const splitPrompt = (content: string, escaped: boolean): Segment[] => {
+  // The version and build time change with every release, like an expression.
+  const body = content.replace(/<<(CCVERSION|BUILD_TIME)>>/g, '${$1}');
+  const segments: Segment[] = [];
+  let pos = 0;
+  const addText = (raw: string) => {
+    if (raw) segments.push({ text: escaped ? decodeEscapes(raw) : raw });
+  };
+  for (const { start, end } of interpolationSpans(body)) {
+    addText(body.slice(pos, start - 2));
+    const expression = body.slice(start, end);
+    const previous = segments.at(-1);
+    // Nothing separates the values of `${A}${B}` in the finished text, so the
+    // two are captured as one.
+    if (previous && 'expression' in previous)
+      previous.expression += `}\${${expression}`;
+    else segments.push({ expression });
+    pos = end + 1;
+  }
+  addText(body.slice(pos));
+  return segments;
+};
+
+const expressionOf = (segment: Segment | undefined): string | null =>
+  segment && 'expression' in segment ? segment.expression : null;
+
+/**
+ * The replacement that turns `before` into `after`, or null when it can't be
+ * done on finished text: the edit adds or changes an expression (its value is
+ * known only inside Claude Code), or there is too little text to find.
+ */
+export const buildSwap = (
+  before: string,
+  after: string,
+  escaped: boolean
+): Swap | null => {
+  const from = splitPrompt(before, escaped);
+  const to = splitPrompt(after, escaped);
+
+  // A value at either edge has no text around it to mark where it ends. It can
+  // stay out of the replacement when the edit leaves it in place.
+  if (expressionOf(from[0]) !== null) {
+    if (expressionOf(from[0]) !== expressionOf(to[0])) return null;
+    from.shift();
+    to.shift();
+  }
+  if (expressionOf(from.at(-1)) !== null) {
+    if (expressionOf(from.at(-1)) !== expressionOf(to.at(-1))) return null;
+    from.pop();
+    to.pop();
+  }
+
+  const literalChars = from.reduce(
+    (sum, segment) => sum + ('text' in segment ? segment.text.length : 0),
+    0
+  );
+  if (literalChars < MIN_LITERAL_CHARS) return null;
+
+  const captured = from.flatMap(segment => expressionOf(segment) ?? []);
+  const toTokens = to.map(
+    (segment): Token =>
+      'text' in segment ? segment.text : captured.indexOf(segment.expression)
+  );
+  if (toTokens.includes(-1)) return null;
+
+  let capture = 0;
+  return {
+    from: from.map(segment => ('text' in segment ? segment.text : capture++)),
+    to: toTokens,
+  };
+};
+
+/** One replacement per edited run of lines, or null when one can't be made. */
+const buildLineSwaps = (
+  before: string,
+  after: string,
+  escaped: boolean
+): Swap[] | null => {
+  const changes = diffLines(before, after);
+  const swaps: (Swap | null)[] = [];
+  for (let i = 0; i < changes.length; i++) {
+    if (!changes[i].added && !changes[i].removed) continue;
+    let from = '';
+    let to = '';
+    const first = i;
+    for (; changes[i]?.added || changes[i]?.removed; i++) {
+      if (changes[i].removed) from += changes[i].value;
+      else to += changes[i].value;
+    }
+    if (!from) {
+      // Added lines have nothing to replace, so they hang on to the nearest
+      // line that has text on it.
+      const above = changes[first - 1]?.value.match(/[^\n]*\S[^\n]*\n*$/)?.[0];
+      const below = changes[i]?.value.match(/^\n*[^\n]*\S[^\n]*/)?.[0] ?? '';
+      from = above ?? below;
+      to = above ? above + to : to + below;
+    }
+    swaps.push(buildSwap(from, to, escaped));
+  }
+  return swaps.every(swap => swap !== null) ? swaps : null;
+};
+
+export const buildPromptEdit = (
+  id: string,
+  before: string,
+  after: string
+): PromptEdit | null => {
+  // Reference data and most skills are Markdown files inside Claude Code, not
+  // JavaScript strings. A backslash there is just a backslash.
+  const escaped = !/^(data|skill)-/.test(id) || before.includes('\\`');
+  const whole = buildSwap(before, after, escaped);
+  const lines = buildLineSwaps(before, after, escaped);
+  const attempts = [...(whole ? [[whole]] : []), ...(lines ? [lines] : [])];
+  return attempts.length > 0 ? { id, attempts } : null;
+};
+
+/** Whether the longest text an edit looks for is somewhere in the program. */
+const isInProgram = (program: Buffer, edit: PromptEdit): boolean =>
+  edit.attempts.some(swaps => {
+    const longest = swaps
+      .flatMap(({ from }) => from)
+      .filter(token => typeof token === 'string')
+      .reduce((a, b) => (b.length > a.length ? b : a));
+    // JavaScript engines store a string as Latin-1 when it fits, else UTF-16.
+    return (
+      program.includes(longest, 0, 'latin1') ||
+      program.includes(longest, 0, 'utf16le')
+    );
+  });
+
+const collectPromptEdits = async (
+  ccInstInfo: ClaudeCodeInstallationInfo,
+  patchFilter?: string[] | null
+): Promise<{ edits: PromptEdit[]; results: PatchResult[] }> => {
+  const edits: PromptEdit[] = [];
+  const results: PatchResult[] = [];
+  let program: Buffer | null = null;
+
+  for (const entry of await loadSystemPromptsWithRegex(ccInstInfo.version)) {
+    const { promptId: id, prompt } = entry;
+    if (patchFilter && !patchFilter.includes(id)) continue;
+    const before = reconstructContentFromPieces(
+      entry.pieces,
+      entry.identifiers,
+      entry.identifierMap
+    ).trim();
+    const after = prompt.content.trim();
+    if (before === after) continue;
+
+    const edit = buildPromptEdit(id, before, after);
+    if (!edit) {
+      console.log(
+        chalk.yellow(
+          `Skipped "${prompt.name}": the edit changes a \${...} expression, or the prompt is too short to find reliably.`
+        )
+      );
+      continue;
+    }
+    edits.push(edit);
+    await setAppliedHash(id, computeMD5Hash(prompt.content));
+
+    // Skills and reference data can be stored compressed, so not finding them
+    // says nothing.
+    program ??= await fs.readFile(ccInstInfo.nativeInstallationPath!);
+    const missing = !/^(data|skill)-/.test(id) && !isInProgram(program, edit);
+    results.push({
+      id,
+      name: prompt.name,
+      group: PatchGroup.SYSTEM_PROMPTS,
+      applied: true,
+      details: missing
+        ? chalk.yellow(
+            `may have no effect, because Claude Code ${ccInstInfo.version} seems to have reworded this prompt`
+          )
+        : undefined,
+    });
+  }
+  return { edits, results };
+};
+
+// ============================================================================
+// Themes
+// ============================================================================
+
+const isLightColor = (color: string): boolean => {
+  const [r, g, b] = (color.match(/\d+/g) ?? ['255', '255', '255']).map(Number);
+  return r * 0.299 + g * 0.587 + b * 0.114 > 127;
+};
+
+/** Theme files, by file name, for every theme that differs from stock. */
+export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
+  const files: Record<string, unknown> = {};
+  for (const theme of themes) {
+    const stock = DEFAULT_SETTINGS.themes.find(({ id }) => id === theme.id);
+    // Monochrome is tweakcc's own theme, so Claude Code has no stock version.
+    const base = stock && stock.id !== 'monochrome' ? stock : null;
+    const overrides = Object.fromEntries(
+      Object.entries(theme.colors).filter(
+        ([key, color]) => base?.colors[key as keyof Theme['colors']] !== color
+      )
+    );
+    if (Object.keys(overrides).length === 0) continue;
+    files[`${theme.id.replace(/[^\w-]/g, '-')}.json`] = {
+      name: `${theme.name} (tweakcc)`,
+      base: base?.id ?? (isLightColor(theme.colors.text) ? 'dark' : 'light'),
+      overrides,
+    };
+  }
+  return files;
+};
+
+// ============================================================================
+// The mod folder
+// ============================================================================
+
+export const buildModData = (
+  settings: Settings,
+  planned: ReadonlySet<string>,
+  prompts: PromptEdit[]
+): ModData => {
+  const [before, after = ''] = settings.thinkingVerbs.format.split('{}');
+  const hasFormat = planned.has('thinker-format');
+  return {
+    prompts,
+    toolsets: planned.has('toolsets')
+      ? {
+          sets: Object.fromEntries(
+            settings.toolsets.map(set => [set.name, set.allowedTools])
+          ),
+          default: settings.defaultToolset,
+          acceptEdits: settings.acceptEditsToolset,
+          plan: settings.planModeToolset,
+        }
+      : null,
+    spinner:
+      hasFormat || planned.has('thinking-verbs')
+        ? {
+            verbs: planned.has('thinking-verbs')
+              ? settings.thinkingVerbs.verbs
+              : null,
+            before: hasFormat ? before : '',
+            after: hasFormat ? after.trimEnd() : null,
+          }
+        : null,
+  };
+};
+
+export const getModDir = (): string =>
+  path.join(getClaudeConfigDir(), 'skills', MOD_NAME);
+
+/**
+ * Deletes the mod folder. Answers false when there is none, and refuses to
+ * touch a folder of the same name that tweakcc did not write.
+ */
+export const removeMod = async (): Promise<boolean> => {
+  const dir = getModDir();
+  if (!fsSync.existsSync(dir)) return false;
+  const manifest = path.join(dir, '.claude-plugin', 'plugin.json');
+  const isOurs =
+    fsSync.existsSync(manifest) &&
+    JSON.parse(await fs.readFile(manifest, 'utf8')).name === MOD_NAME;
+  if (!isOurs)
+    throw new InstallationDetectionError(
+      `${dir} was not created by tweakcc. Move it elsewhere and try again.`
+    );
+  await fs.rm(dir, { recursive: true });
+  return true;
+};
+
+const readRuntime = async (): Promise<string> => {
+  // This code is bundled into dist/ or dist/lib/, next to or below dist/mod/.
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const file = ['mod/runtime.mjs', '../mod/runtime.mjs']
+    .map(relative => path.join(here, relative))
+    .find(candidate => fsSync.existsSync(candidate));
+  if (!file) throw new Error(`mod/runtime.mjs is missing near ${here}`);
+  return fs.readFile(file, 'utf8');
+};
+
+/**
+ * Claude Code silently ignores a mod with a code file over 1 MiB. A character
+ * takes at most 6 bytes here (a control character, as an escape).
+ */
+const CHARS_PER_FILE = 170_000;
+
+const buildCodeFiles = async (
+  data: ModData
+): Promise<Record<string, string>> => {
+  // Text instead of an object literal: Claude Code analyzes a mod's code as it
+  // loads, and hangs on a literal with a few megabytes of prompts.
+  const json = JSON.stringify(data);
+  const files: Record<string, string> = {};
+  let imports = '';
+  const names: string[] = [];
+  for (let at = 0; at < json.length; at += CHARS_PER_FILE) {
+    const name = `data${names.length}`;
+    names.push(name);
+    imports += `import ${name} from './${name}.js';\n`;
+    files[`hooks/${name}.js`] =
+      `export default ${JSON.stringify(json.slice(at, at + CHARS_PER_FILE))};\n`;
+  }
+  files['hooks/register.js'] =
+    `${imports}const TWEAKCC_DATA = JSON.parse(${names.join(' + ')});\n${await readRuntime()}`;
+  return files;
+};
+
+const writeMod = async (
+  data: ModData,
+  themes: Record<string, unknown>
+): Promise<void> => {
+  const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
+  const files: Record<string, string> = {
+    '.claude-plugin/plugin.json': json({
+      name: MOD_NAME,
+      version: '1.0.0',
+      description: 'Your tweakcc customizations. Written by tweakcc --apply.',
+      author: { name: 'Piebald LLC' },
+    }),
+    'hooks/hooks.json': json({ modules: ['./register.js'] }),
+    ...(await buildCodeFiles(data)),
+  };
+  for (const [name, theme] of Object.entries(themes))
+    files[`themes/${name}`] = json(theme);
+
+  await removeMod();
+  for (const [name, contents] of Object.entries(files)) {
+    const file = path.join(getModDir(), name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, contents);
+  }
+};
+
+/** The counterpart of `applyCustomization` for machine-code builds. */
+export const applyAsMod = async (
+  config: TweakccConfig,
+  ccInstInfo: ClaudeCodeInstallationInfo,
+  patchFilter?: string[] | null
+): Promise<ApplyCustomizationResult> => {
+  const planned = getPlannedPatches(config, ccInstInfo.version, patchFilter);
+  const plannedIds = new Set<string>(planned.map(({ id }) => id));
+  const { edits, results } = await collectPromptEdits(ccInstInfo, patchFilter);
+  const themes = plannedIds.has('themes')
+    ? buildThemeFiles(config.settings.themes)
+    : {};
+
+  await writeMod(buildModData(config.settings, plannedIds, edits), themes);
+  // Lets the --install-hook check tell when Claude Code was updated since.
+  await recordAppliedBinary(
+    ccInstInfo.nativeInstallationPath!,
+    ccInstInfo.version
+  );
+
+  for (const { id, name, group, description } of planned)
+    if (MOD_PATCH_IDS.has(id))
+      results.push({ id, name, group, description, applied: true });
+
+  // Only name what the user asked for, not patches that are on by default.
+  const byDefault = new Set<string>(
+    getPlannedPatches(
+      { ...config, settings: DEFAULT_SETTINGS },
+      ccInstInfo.version
+    ).map(({ id }) => id)
+  );
+  const unavailable = planned.filter(
+    ({ id }) => !byDefault.has(id) && !MOD_PATCH_IDS.has(id)
+  );
+  if (unavailable.length > 0)
+    console.log(
+      chalk.yellow(
+        `Not available for Claude Code ${ccInstInfo.version} yet: ${unavailable.map(({ name }) => name).join(', ')}`
+      )
+    );
+  if (Object.keys(themes).length > 0)
+    console.log(
+      'Pick your theme with /theme in Claude Code; its name ends in "(tweakcc)".'
+    );
+
+  const updatedConfig = await updateConfigFile(cfg => {
+    cfg.changesApplied = true;
+    cfg.ccVersion = ccInstInfo.version;
+  });
+  return { config: updatedConfig, results };
+};

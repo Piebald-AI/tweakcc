@@ -173,6 +173,23 @@ tweakcc is verified to work with Claude Code **2.1.162.** In newer or earlier ve
 
 You can also create custom patches using tweakcc without having to fork it or open a PR. [`tweakcc adhoc-patch`](#cli-commands) supports using custom scripts that work with native and npm-based installs and that automatically detect your Claude Code installation.
 
+### Claude Code 2.1.339 and later
+
+Claude Code is now compiled to machine code, so there is no `cli.js` left to patch. On these versions, `tweakcc --apply` writes a [mod](https://code.claude.com/docs/en/plugins/mods/overview.md) to `~/.claude/skills/tweakcc/` and leaves the Claude Code program alone. Your customizations keep working after a Claude Code update, and `tweakcc --restore` deletes the folder.
+
+| Works                                                          | How                                                                                                                    |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| System prompts, tool descriptions, reminders, subagent prompts | Edit the same Markdown files as before. Run `/tweakcc` in Claude Code to see which of your edits the session has used. |
+| Toolsets                                                       | `/toolset`, and a default for each permission mode                                                                     |
+| Themes                                                         | Pick yours with `/theme`. Its name ends in "(tweakcc)".                                                                |
+| Thinking verbs and their format                                | Nothing extra to do                                                                                                    |
+
+`--apply` lists the settings you changed that aren't available on these versions yet. Three limits to know about:
+
+- tweakcc's prompt files are from Claude Code 2.1.337. An edit has no effect if Anthropic has since reworded the text around it, and `--apply` warns when that looks likely.
+- An edit can't add a new `${...}` expression or change one.
+- With a Claude Team or Enterprise login, Claude Code ignores prompt edits from mods you install yourself.
+
 ## Remote Config
 
 While tweakcc usually works by applying customizations from your local `~/.tweakcc/config.json`, you can optionally pass the `--config-url <http URL>` flag when you use `tweakcc --apply` to have tweakcc fetch config from a remote URL and apply it to your local Claude Code installation. This is useful for testing someone else's config when shared via a Gist or pastebin, for example.

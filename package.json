@@ -15,8 +15,9 @@
     }
   },
   "scripts": {
-    "build": "tsc --noEmit && tsdown --minify --dts src/index.tsx src/lib/index.ts",
-    "build:dev": "tsdown --dts src/index.tsx src/lib/index.ts",
+    "build": "tsc --noEmit && tsdown --minify --dts src/index.tsx src/lib/index.ts && pnpm build:mod",
+    "build:dev": "tsdown --dts src/index.tsx src/lib/index.ts && pnpm build:mod",
+    "build:mod": "tsdown --no-clean --out-dir dist/mod src/mod/runtime.ts",
     "watch": "tsdown --watch --dts src/index.tsx src/lib/index.ts",
     "start": "node dist/index.mjs",
     "lint": "tsc --noEmit && eslint src",

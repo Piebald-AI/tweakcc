@@ -27,6 +27,7 @@ vi.mock('node:child_process', () => ({
   execSync: vi.fn(),
 }));
 vi.mock('../nativeInstallationLoader', () => ({
+  isAotCompiled: async () => false,
   extractClaudeJsFromNativeInstallation: vi.fn(),
   repackNativeInstallation: vi.fn(),
   resolveNixBinaryWrapper: vi.fn().mockResolvedValue(null),

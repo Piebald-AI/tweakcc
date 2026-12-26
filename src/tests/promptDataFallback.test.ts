@@ -53,6 +53,12 @@ describe('loadStringsFile', () => {
     expect(dataVersion).toBe('2.1.309');
   });
 
+  it('falls back to the last extracted version however old it is', async () => {
+    publish('2.1.337', '2.1.336');
+    const { dataVersion } = await loadStringsFile('2.1.400');
+    expect(dataVersion).toBe('2.1.337');
+  });
+
   it('falls back to the newest earlier cached file when offline', async () => {
     vi.mocked(downloadStringsFile).mockImplementation(async version => {
       if (version === '2.1.312') throw new PromptsNotPublishedError(version);
