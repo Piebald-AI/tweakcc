@@ -182,12 +182,13 @@ Claude Code is now compiled to machine code, so there is no `cli.js` left to pat
 | System prompts, tool descriptions, reminders, subagent prompts | Edit the same Markdown files as before. Run `/tweakcc` in Claude Code to see which of your edits the session has used. |
 | Toolsets                                                       | `/toolset`, and a default for each permission mode                                                                     |
 | Themes                                                         | Pick yours with `/theme`. Its name ends in "(tweakcc)".                                                                |
-| Thinking verbs and their format                                | Nothing extra to do                                                                                                    |
+| Thinking verbs and format, spinner symbols                     | Nothing extra to do                                                                                                    |
 
-`--apply` lists the settings you changed that aren't available on these versions yet. Three limits to know about:
+`--apply` lists the settings you changed that aren't available on these versions yet. Some limits to know about:
 
 - tweakcc's prompt files are from Claude Code 2.1.337. An edit has no effect if Anthropic has since reworded the text around it, and `--apply` warns when that looks likely.
 - An edit can't add a new `${...}` expression or change one.
+- On Amazon Bedrock, edits to subagent prompts and tool parameter descriptions have no effect, because its requests are signed before a mod sees them.
 - With a Claude Team or Enterprise login, Claude Code ignores prompt edits from mods you install yourself.
 
 ## Remote Config

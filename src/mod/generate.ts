@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import chalk from 'chalk';
 import { diffLines } from 'diff';
+import stringWidth from 'string-width';
 
 import { recordAppliedBinary } from '../appliedRecord';
 import { getPlannedPatches } from '../applyPlan';
@@ -22,7 +23,11 @@ import {
   PatchResult,
 } from '../patches/index';
 import { InstallationDetectionError } from '../installationDetection';
-import { computeMD5Hash, setAppliedHash } from '../systemPromptHashIndex';
+import {
+  clearAllAppliedHashes,
+  computeMD5Hash,
+  setAppliedHash,
+} from '../systemPromptHashIndex';
 import {
   interpolationSpans,
   loadSystemPromptsWithRegex,
@@ -43,6 +48,9 @@ export const MOD_PATCH_IDS: ReadonlySet<string> = new Set([
   'themes',
   'thinking-verbs',
   'thinker-format',
+  'thinker-symbol-chars',
+  'thinker-symbol-width',
+  'thinker-symbol-mirror',
   'toolsets',
 ]);
 
@@ -209,6 +217,9 @@ const collectPromptEdits = async (
   const edits: PromptEdit[] = [];
   const results: PatchResult[] = [];
   let program: Buffer | null = null;
+  // Forget edits that were undone since the last apply, or the menu would call
+  // them unapplied from now on.
+  await clearAllAppliedHashes();
 
   for (const entry of await loadSystemPromptsWithRegex(ccInstInfo.version)) {
     const { promptId: id, prompt } = entry;
@@ -287,6 +298,24 @@ export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
 // The mod folder
 // ============================================================================
 
+/** The symbol's frames, padded so that each one covers the one before it. */
+const buildSymbol = ({
+  phases,
+  reverseMirror,
+  updateInterval,
+}: Settings['thinkingStyle']) => {
+  if (phases.length === 0) return null;
+  const width = Math.max(...phases.map(phase => stringWidth(phase)));
+  const frames = phases.map(
+    phase => phase + ' '.repeat(width - stringWidth(phase))
+  );
+  return {
+    frames: reverseMirror ? [...frames, ...[...frames].reverse()] : frames,
+    intervalMs: updateInterval,
+    width,
+  };
+};
+
 export const buildModData = (
   settings: Settings,
   planned: ReadonlySet<string>,
@@ -294,6 +323,8 @@ export const buildModData = (
 ): ModData => {
   const [before, after = ''] = settings.thinkingVerbs.format.split('{}');
   const hasFormat = planned.has('thinker-format');
+  const hasSymbol =
+    planned.has('thinker-symbol-chars') || planned.has('thinker-symbol-mirror');
   return {
     prompts,
     toolsets: planned.has('toolsets')
@@ -307,13 +338,14 @@ export const buildModData = (
         }
       : null,
     spinner:
-      hasFormat || planned.has('thinking-verbs')
+      hasFormat || hasSymbol || planned.has('thinking-verbs')
         ? {
             verbs: planned.has('thinking-verbs')
               ? settings.thinkingVerbs.verbs
               : null,
             before: hasFormat ? before : '',
             after: hasFormat ? after.trimEnd() : null,
+            symbol: hasSymbol ? buildSymbol(settings.thinkingStyle) : null,
           }
         : null,
   };

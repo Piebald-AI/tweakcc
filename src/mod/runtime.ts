@@ -47,6 +47,8 @@ export interface ModData {
     before: string;
     /** null keeps Claude Code's own ellipsis. */
     after: string | null;
+    /** The symbol's animation; null keeps Claude Code's own. */
+    symbol: { frames: string[]; intervalMs: number; width: number } | null;
   } | null;
 }
 
@@ -55,6 +57,7 @@ declare const TWEAKCC_DATA: ModData;
 // The slices of Claude Code's mod API used here. The full types are written
 // for each Claude Code version and are not published as a package.
 interface Api {
+  clock: { every(ms: number, run: () => void): { cancel(): void } };
   command: { register(spec: Record<string, unknown>): Promise<unknown> };
   env: { get(name: string): Promise<string | undefined> };
   state: {
@@ -63,6 +66,7 @@ interface Api {
   ui: {
     ask(question: string, options: string[]): Promise<string>;
     invalidate(event: string): void;
+    resolve(e: unknown): Record<string, (props: object) => unknown>;
   };
 }
 interface TextBlock {
@@ -212,7 +216,10 @@ export function register(on: On): void {
       if (
         next.origin.plugin !== 'engine' ||
         typeof body !== 'string' ||
-        !body.includes('"messages"')
+        !body.includes('"messages"') ||
+        // Amazon Bedrock requests are signed before they get here, and Amazon
+        // rejects one whose body no longer fits the signature.
+        Object.keys(e.init.headers ?? {}).some(name => /^x-amz-/i.test(name))
       )
         return next(e);
       // An error here would stop the request, so a request that can't be edited
@@ -305,15 +312,50 @@ export function register(on: On): void {
           ? spinner.verbs[Math.floor(Math.random() * spinner.verbs.length)]
           : word;
       }
-      return next({
+      const { symbol } = spinner;
+      const stock = await next({
         ...e,
         props: {
           ...e.props,
-          word: spinner.before + verb,
+          // Makes room for a symbol wider than Claude Code's one column.
+          word: ' '.repeat((symbol?.width ?? 1) - 1) + spinner.before + verb,
           suffix: spinner.after ?? suffix,
         },
       });
+      if (!symbol) return stock;
+      // Claude Code's own drawing holds the time and token count, which a mod
+      // can't read. So it stays, and the custom symbol covers the stock one.
+      const { Box, Text } = $.ui.resolve(e);
+      const frame = Math.floor(Date.now() / symbol.intervalMs);
+      const text = symbol.frames[frame % symbol.frames.length];
+      return Box({
+        children: [
+          stock,
+          Box({
+            position: 'absolute',
+            // Claude Code leaves an empty row above its spinner.
+            top: 1,
+            left: 0,
+            children: [Text({ color: 'claude', children: [text] })],
+          }),
+        ],
+      });
     });
+    if (spinner.symbol) {
+      const { intervalMs } = spinner.symbol;
+      let animation: { cancel(): void } | null = null;
+      on('turn.start', async ($, e, next: Next) => {
+        animation?.cancel();
+        animation = $.clock.every(intervalMs, () =>
+          $.ui.invalidate('ui.render')
+        );
+        return next(e);
+      });
+      on('turn.complete', async ($, e, next: Next) => {
+        animation?.cancel();
+        return next(e);
+      });
+    }
   }
 
   on('session.start', async ($, e, next: Next) => {

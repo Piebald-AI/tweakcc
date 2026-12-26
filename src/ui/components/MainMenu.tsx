@@ -65,8 +65,27 @@ const systemMenuItems: SelectItem[] = [
   },
 ];
 
-const MainMenu = ({ onSubmit }: { onSubmit: (item: MainMenuItem) => void }) => {
-  const menuItems: SelectItem[] = [...baseMenuItems, ...systemMenuItems];
+/** Items that need Claude Code's JavaScript, which compiled builds don't have. */
+const NEEDS_JAVASCRIPT = new Set<string>([
+  MainMenuItem.USER_MESSAGE_DISPLAY,
+  MainMenuItem.INPUT_PATTERN_HIGHLIGHTERS,
+  MainMenuItem.MISC,
+  MainMenuItem.SUBAGENT_MODELS,
+  MainMenuItem.CLAUDE_MD_ALT_NAMES,
+  MainMenuItem.OPEN_CLI,
+]);
+
+interface MainMenuProps {
+  onSubmit: (item: MainMenuItem) => void;
+  isAotCompiled: boolean;
+}
+
+const MainMenu = ({ onSubmit, isAotCompiled }: MainMenuProps) => {
+  const menuItems = [...baseMenuItems, ...systemMenuItems].map(item =>
+    isAotCompiled && NEEDS_JAVASCRIPT.has(item.name)
+      ? { ...item, desc: 'Has no effect on Claude Code 2.1.339 and later yet' }
+      : item
+  );
 
   const [selectedIndex, setSelectedIndex] = useState(0);
 

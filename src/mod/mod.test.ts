@@ -146,12 +146,23 @@ describe('register', () => {
     expect(await offered('Grep')).toBe(true);
   });
 
-  it('sends a request it cannot read unchanged', async () => {
-    const hooks = load({ prompts: [{ id: 'x', attempts: [] }] });
-    const next = Object.assign(vi.fn(), { origin: { plugin: 'engine' } });
-    const event = { init: { body: '{"messages" broken' } };
-    await hooks['http.fetch']!({} as never, event, next);
-    expect(next).toHaveBeenCalledWith(event);
+  it('leaves requests alone that it cannot read or that are signed', async () => {
+    const hooks = load({
+      prompts: [
+        { id: 'x', attempts: [[{ from: ['old text'], to: ['new text'] }]] },
+      ],
+    });
+    const body = '{"system":"old text","messages":[]}';
+    const send = async (init: object) => {
+      const next = Object.assign(vi.fn(), { origin: { plugin: 'engine' } });
+      await hooks['http.fetch']!({} as never, { init }, next);
+      return next.mock.calls[0][0].init.body;
+    };
+    expect(await send({ body })).toBe('{"system":"new text","messages":[]}');
+    expect(await send({ body: '{"messages" broken' })).toBe(
+      '{"messages" broken'
+    );
+    expect(await send({ body, headers: { 'X-Amz-Date': 'now' } })).toBe(body);
   });
 });
 

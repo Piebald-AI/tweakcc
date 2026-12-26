@@ -183,6 +183,7 @@ Please reapply your changes by running \`${invocationCommand} --apply\`.`,
             showPiebaldAnnouncement={showPiebaldAnnouncement}
             changesApplied={config.changesApplied}
             invocationCommand={invocationCommand}
+            isAotCompiled={!!startupCheckInfo.ccInstInfo?.isAotCompiled}
           />
         ) : currentView === MainMenuItem.THEMES ? (
           <ThemesView onBack={handleBack} />
