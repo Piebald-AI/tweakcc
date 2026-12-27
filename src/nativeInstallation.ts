@@ -1198,10 +1198,21 @@ function extractBunDataFromELFOverlay(elfBinary: LIEF.ELF.Binary): BunData {
   };
 }
 
+/** Where Bun puts its data in a Mach-O file with a segment for compiled code. */
+const MACHO_SPLIT_SECTIONS = [
+  ['__BUN', '__bun_data'],
+  ['__BUN_CODE', '__bun_code'],
+  ['__BUN_DATA', '__bun_data'],
+] as const;
+
 /**
  * Mach-O layout:
  * __BUN/__bun section content is:
  * [u32 size][size bytes of Bun blob...]
+ *
+ * Bun can also spread the same bytes over three sections that follow each other
+ * in the file, so that only the one with ahead-of-time compiled code is
+ * executable. The size at the start then counts all three.
  */
 function extractBunDataFromMachO(machoBinary: LIEF.MachO.Binary): BunData {
   const bunSegment = machoBinary.getSegment('__BUN');
@@ -1210,11 +1221,27 @@ function extractBunDataFromMachO(machoBinary: LIEF.MachO.Binary): BunData {
   }
 
   const bunSection = bunSegment.getSection('__bun');
-  if (!bunSection) {
-    throw new Error('__bun section not found');
+  if (bunSection) {
+    return extractBunDataFromSection(bunSection.content);
   }
 
-  return extractBunDataFromSection(bunSection.content);
+  const parts = MACHO_SPLIT_SECTIONS.map(([segmentName, sectionName]) => {
+    const part = machoBinary.getSegment(segmentName)?.getSection(sectionName);
+    if (!part) {
+      throw new Error(
+        `Neither __BUN,__bun nor ${segmentName},${sectionName} found`
+      );
+    }
+    return part;
+  });
+  parts.slice(1).forEach((part, index) => {
+    if (part.offset !== parts[index].offset + parts[index].size) {
+      throw new Error('The parts of the Bun data do not follow each other');
+    }
+  });
+  return extractBunDataFromSection(
+    Buffer.concat(parts.map(part => part.content))
+  );
 }
 
 /**
