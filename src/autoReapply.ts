@@ -38,13 +38,15 @@ interface ClaudeSettings {
   [key: string]: unknown;
 }
 
-const claudeSettingsFile = () =>
+export const claudeSettingsFile = () =>
   path.join(getClaudeConfigDir(), 'settings.json');
 
 const isTweakccHook = (hook: HookCommand) =>
   !!hook.command?.endsWith(` ${CHECK_FLAG}`);
 
-const readClaudeSettings = async (file: string): Promise<ClaudeSettings> => {
+export const readClaudeSettings = async (
+  file: string
+): Promise<ClaudeSettings> => {
   try {
     const settings: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
     if (!settings || typeof settings !== 'object' || Array.isArray(settings))
@@ -56,7 +58,13 @@ const readClaudeSettings = async (file: string): Promise<ClaudeSettings> => {
   }
 };
 
-const writeClaudeSettings = async (file: string, settings: ClaudeSettings) => {
+export const writeClaudeSettings = async (
+  target: string,
+  settings: ClaudeSettings
+) => {
+  // Renaming over a symlink (settings kept in a dotfiles repository) would
+  // replace the link and leave the real file behind.
+  const file = await fs.realpath(target).catch(() => target);
   await fs.mkdir(path.dirname(file), { recursive: true });
   // Claude Code may read settings.json at any moment; never leave it partial.
   // The replacement keeps the file's permissions (settings can hold secrets):

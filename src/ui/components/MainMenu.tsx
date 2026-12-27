@@ -66,14 +66,7 @@ const systemMenuItems: SelectItem[] = [
 ];
 
 /** Items that need Claude Code's JavaScript, which compiled builds don't have. */
-const NEEDS_JAVASCRIPT = new Set<string>([
-  MainMenuItem.USER_MESSAGE_DISPLAY,
-  MainMenuItem.INPUT_PATTERN_HIGHLIGHTERS,
-  MainMenuItem.MISC,
-  MainMenuItem.SUBAGENT_MODELS,
-  MainMenuItem.CLAUDE_MD_ALT_NAMES,
-  MainMenuItem.OPEN_CLI,
-]);
+const NEEDS_JAVASCRIPT = new Set<string>([MainMenuItem.OPEN_CLI]);
 
 interface MainMenuProps {
   onSubmit: (item: MainMenuItem) => void;

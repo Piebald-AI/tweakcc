@@ -7,13 +7,20 @@
 
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import { diffLines } from 'diff';
 import stringWidth from 'string-width';
 
 import { recordAppliedBinary } from '../appliedRecord';
+import {
+  claudeSettingsFile,
+  readClaudeSettings,
+  writeClaudeSettings,
+} from '../autoReapply';
 import { getPlannedPatches } from '../applyPlan';
 import { getClaudeConfigDir, updateConfigFile } from '../config';
 import { DEFAULT_SETTINGS } from '../defaultSettings';
@@ -21,6 +28,7 @@ import {
   ApplyCustomizationResult,
   PatchGroup,
   PatchResult,
+  TWEAKCC_VERSION,
 } from '../patches/index';
 import { InstallationDetectionError } from '../installationDetection';
 import {
@@ -49,9 +57,25 @@ export const MOD_PATCH_IDS: ReadonlySet<string> = new Set([
   'thinking-verbs',
   'thinker-format',
   'thinker-symbol-chars',
+  'thinker-symbol-speed',
   'thinker-symbol-width',
   'thinker-symbol-mirror',
   'toolsets',
+  'patches-applied-indication',
+  'hide-startup-banner',
+  'hide-startup-clawd',
+  'hide-ctrl-g-to-edit',
+  'user-message-display',
+  'input-pattern-highlighters',
+  'thinking-visibility',
+  'subagent-models',
+  'agents-md',
+  'auto-accept-plan-mode',
+  'auto-accept-plan-env',
+  'increase-file-read-limit',
+  'suppress-line-numbers',
+  'context-limit',
+  'session-color',
 ]);
 
 /**
@@ -110,11 +134,13 @@ const expressionOf = (segment: Segment | undefined): string | null =>
  * The replacement that turns `before` into `after`, or null when it can't be
  * done on finished text: the edit adds or changes an expression (its value is
  * known only inside Claude Code), or there is too little text to find.
+ * `isWhole` says that this is a complete prompt, not some lines of one.
  */
 export const buildSwap = (
   before: string,
   after: string,
-  escaped: boolean
+  escaped: boolean,
+  isWhole = false
 ): Swap | null => {
   const from = splitPrompt(before, escaped);
   const to = splitPrompt(after, escaped);
@@ -126,10 +152,20 @@ export const buildSwap = (
     from.shift();
     to.shift();
   }
+  let isOpenEnded = false;
   if (expressionOf(from.at(-1)) !== null) {
-    if (expressionOf(from.at(-1)) !== expressionOf(to.at(-1))) return null;
-    from.pop();
-    to.pop();
+    if (expressionOf(from.at(-1)) === expressionOf(to.at(-1))) {
+      from.pop();
+      to.pop();
+    } else if (
+      !isWhole ||
+      expressionOf(to.at(-2)) !== expressionOf(from.at(-1))
+    )
+      return null;
+    // Otherwise text was added after the value that ends the prompt. The value
+    // then runs to the end of whatever text the prompt is found in, so this
+    // can't be allowed for an edit that moves or deletes the value.
+    isOpenEnded = true;
   }
 
   const literalChars = from.reduce(
@@ -139,10 +175,15 @@ export const buildSwap = (
   if (literalChars < MIN_LITERAL_CHARS) return null;
 
   const captured = from.flatMap(segment => expressionOf(segment) ?? []);
-  const toTokens = to.map(
-    (segment): Token =>
-      'text' in segment ? segment.text : captured.indexOf(segment.expression)
-  );
+  // The same expression can occur twice, but only the last one can take the rest
+  // of the text.
+  const last = isOpenEnded ? captured.length - 1 : null;
+  const toTokens = to.map((segment, i): Token => {
+    if ('text' in segment) return segment.text;
+    if (last !== null && i === to.length - 2) return last;
+    const capture = captured.indexOf(segment.expression);
+    return capture === last ? -1 : capture;
+  });
   if (toTokens.includes(-1)) return null;
 
   let capture = 0;
@@ -190,7 +231,15 @@ export const buildPromptEdit = (
   // Reference data and most skills are Markdown files inside Claude Code, not
   // JavaScript strings. A backslash there is just a backslash.
   const escaped = !/^(data|skill)-/.test(id) || before.includes('\\`');
-  const whole = buildSwap(before, after, escaped);
+  // Expressions can span lines, so the edited lines alone don't show that they
+  // are part of one.
+  const known = new Set(splitPrompt(before, escaped).map(expressionOf));
+  const hasNewExpression = splitPrompt(after, escaped)
+    .map(expressionOf)
+    .some(expression => expression !== null && !known.has(expression));
+  if (hasNewExpression) return null;
+
+  const whole = buildSwap(before, after, escaped, true);
   const lines = buildLineSwaps(before, after, escaped);
   const attempts = [...(whole ? [[whole]] : []), ...(lines ? [lines] : [])];
   return attempts.length > 0 ? { id, attempts } : null;
@@ -248,6 +297,7 @@ const collectPromptEdits = async (
     // says nothing.
     program ??= await fs.readFile(ccInstInfo.nativeInstallationPath!);
     const missing = !/^(data|skill)-/.test(id) && !isInProgram(program, edit);
+    const saved = before.length - after.length;
     results.push({
       id,
       name: prompt.name,
@@ -257,7 +307,9 @@ const collectPromptEdits = async (
         ? chalk.yellow(
             `may have no effect, because Claude Code ${ccInstInfo.version} seems to have reworded this prompt`
           )
-        : undefined,
+        : saved === 0
+          ? 'same length'
+          : `${Math.abs(saved)} ${saved > 0 ? 'fewer' : 'more'} chars`,
     });
   }
   return { edits, results };
@@ -294,9 +346,119 @@ export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
   return files;
 };
 
+const THEME_PREFIX = `custom:${MOD_NAME}:`;
+
+/**
+ * Keeps the user on their theme. A mod can only add themes, so an edited
+ * "Dark mode" exists beside Claude Code's own and has to be selected. `files`
+ * are the themes in the mod now; none are left after a restore.
+ */
+export const selectTheme = async (files: string[]): Promise<void> => {
+  const file = claudeSettingsFile();
+  const settings = await readClaudeSettings(file);
+  let theme = settings.theme;
+  if (!theme) {
+    // Where Claude Code kept the theme before it moved to settings.json.
+    const oldFile = process.env.CLAUDE_CONFIG_DIR?.trim()
+      ? path.join(getClaudeConfigDir(), '.claude.json')
+      : path.join(os.homedir(), '.claude.json');
+    theme = (await readClaudeSettings(oldFile)).theme;
+  }
+  if (typeof theme !== 'string') return;
+
+  const isOurs = theme.startsWith(THEME_PREFIX);
+  const id = isOurs ? theme.slice(THEME_PREFIX.length) : theme;
+  const isStock = DEFAULT_SETTINGS.themes.some(
+    stock => stock.id === id && id !== 'monochrome'
+  );
+  const wanted = files.includes(`${id}.json`)
+    ? THEME_PREFIX + id
+    : isOurs
+      ? isStock
+        ? id
+        : 'dark'
+      : theme;
+  if (wanted === theme) return;
+  await writeClaudeSettings(file, { ...settings, theme: wanted });
+  console.log(`Theme in ${file}: ${theme} is now ${wanted}`);
+};
+
 // ============================================================================
 // The mod folder
 // ============================================================================
+
+/** Names of on/off text styles in tweakcc's settings, as a mod's Text props. */
+const textStyle = (
+  styling: string[],
+  color: string | null,
+  backgroundColor: string | null
+): Record<string, unknown> => ({
+  ...Object.fromEntries(
+    styling.map(name => [name === 'dim' ? 'dimColor' : name, true])
+  ),
+  ...(color && color !== 'default' ? { color } : {}),
+  ...(backgroundColor && backgroundColor !== 'default'
+    ? { backgroundColor }
+    : {}),
+});
+
+const RULES: Record<string, string> = {
+  topBottomSingle: '─',
+  topBottomDouble: '═',
+  topBottomBold: '━',
+};
+
+const buildUserMessage = (
+  config: Settings['userMessageDisplay']
+): ModData['userMessage'] => {
+  const { borderStyle, borderColor, backgroundColor } = config;
+  const rule = RULES[borderStyle];
+  return {
+    format: config.format,
+    text: textStyle(config.styling, config.foregroundColor, backgroundColor),
+    box: {
+      paddingX: config.paddingX,
+      paddingY: config.paddingY,
+      ...(borderStyle === 'none' || rule ? {} : { borderStyle, borderColor }),
+      ...(backgroundColor === 'default'
+        ? { backgroundColor: 'userMessageBackground' }
+        : {}),
+      ...(config.fitBoxToContent ? { alignSelf: 'flex-start' } : {}),
+    },
+    rule: rule ? { char: rule, color: borderColor } : null,
+  };
+};
+
+const buildHighlighters = (
+  highlighters: Settings['inputPatternHighlighters']
+): ModData['highlighters'] =>
+  highlighters.flatMap(item => {
+    if (item.enabled === false || !item.regex) return [];
+    const flags = item.regexFlags.includes('g')
+      ? item.regexFlags
+      : `${item.regexFlags}g`;
+    try {
+      new RegExp(item.regex, flags);
+    } catch (error) {
+      console.log(
+        chalk.yellow(
+          `Skipped the input highlighter "${item.name}": ${(error as Error).message}`
+        )
+      );
+      return [];
+    }
+    // The prompt box can't invert text, and refuses all of a mod's highlights
+    // when one asks for it. Swapping the two colors looks the same.
+    const isInverse = item.styling.includes('inverse');
+    const style = textStyle(
+      item.styling.filter(name => name !== 'inverse'),
+      isInverse
+        ? (item.backgroundColor ?? 'inverseText')
+        : item.foregroundColor,
+      isInverse ? (item.foregroundColor ?? 'text') : item.backgroundColor
+    );
+    return [{ regex: item.regex, flags, style }];
+  });
 
 /** The symbol's frames, padded so that each one covers the one before it. */
 const buildSymbol = ({
@@ -319,12 +481,21 @@ const buildSymbol = ({
 export const buildModData = (
   settings: Settings,
   planned: ReadonlySet<string>,
-  prompts: PromptEdit[]
+  prompts: PromptEdit[],
+  patchNotes: string[] = []
 ): ModData => {
   const [before, after = ''] = settings.thinkingVerbs.format.split('{}');
   const hasFormat = planned.has('thinker-format');
   const hasSymbol =
-    planned.has('thinker-symbol-chars') || planned.has('thinker-symbol-mirror');
+    planned.has('thinker-symbol-chars') ||
+    planned.has('thinker-symbol-speed') ||
+    planned.has('thinker-symbol-mirror');
+  const { misc, subagentModels: models } = settings;
+  const isHidden = planned.has('hide-startup-banner');
+  const hasMascot = !planned.has('hide-startup-clawd');
+  const hasNotes = planned.has('patches-applied-indication');
+  const version = hasNotes && misc.showTweakccVersion ? TWEAKCC_VERSION : null;
+  const patches = hasNotes && misc.showPatchesApplied ? patchNotes : null;
   return {
     prompts,
     toolsets: planned.has('toolsets')
@@ -348,6 +519,39 @@ export const buildModData = (
             symbol: hasSymbol ? buildSymbol(settings.thinkingStyle) : null,
           }
         : null,
+    welcome:
+      isHidden || !hasMascot || version || patches
+        ? { isHidden, hasMascot, tweakccVersion: version, patches }
+        : null,
+    userMessage: planned.has('user-message-display')
+      ? buildUserMessage(settings.userMessageDisplay)
+      : null,
+    highlighters: planned.has('input-pattern-highlighters')
+      ? buildHighlighters(settings.inputPatternHighlighters)
+      : [],
+    subagentModels: planned.has('subagent-models')
+      ? {
+          ...(models.plan && { Plan: models.plan }),
+          ...(models.explore && { Explore: models.explore }),
+          ...(models.generalPurpose && {
+            'general-purpose': models.generalPurpose,
+          }),
+        }
+      : {},
+    // Claude Code refuses to look for other kinds of files.
+    instructionFiles: planned.has('agents-md')
+      ? (settings.claudeMdAltNames ?? []).filter(name => name.endsWith('.md'))
+      : [],
+    acceptPlans: planned.has('auto-accept-plan-mode')
+      ? 'always'
+      : planned.has('auto-accept-plan-env')
+        ? 'env'
+        : null,
+    showThinking: planned.has('thinking-visibility'),
+    hideEditorHint: planned.has('hide-ctrl-g-to-edit'),
+    hideLineNumbers: planned.has('suppress-line-numbers'),
+    raiseReadLimit: planned.has('increase-file-read-limit'),
+    useContextLimit: planned.has('context-limit'),
   };
 };
 
@@ -358,7 +562,7 @@ export const getModDir = (): string =>
  * Deletes the mod folder. Answers false when there is none, and refuses to
  * touch a folder of the same name that tweakcc did not write.
  */
-export const removeMod = async (): Promise<boolean> => {
+const deleteModFolder = async (): Promise<boolean> => {
   const dir = getModDir();
   if (!fsSync.existsSync(dir)) return false;
   const manifest = path.join(dir, '.claude-plugin', 'plugin.json');
@@ -371,6 +575,13 @@ export const removeMod = async (): Promise<boolean> => {
     );
   await fs.rm(dir, { recursive: true });
   return true;
+};
+
+/** Undoes `applyAsMod`; false when there is nothing to undo. */
+export const removeMod = async (): Promise<boolean> => {
+  const removed = await deleteModFolder();
+  if (removed) await selectTheme([]);
+  return removed;
 };
 
 const readRuntime = async (): Promise<string> => {
@@ -428,12 +639,13 @@ const writeMod = async (
   for (const [name, theme] of Object.entries(themes))
     files[`themes/${name}`] = json(theme);
 
-  await removeMod();
+  await deleteModFolder();
   for (const [name, contents] of Object.entries(files)) {
     const file = path.join(getModDir(), name);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, contents);
   }
+  await selectTheme(Object.keys(themes));
 };
 
 /** The counterpart of `applyCustomization` for machine-code builds. */
@@ -449,7 +661,13 @@ export const applyAsMod = async (
     ? buildThemeFiles(config.settings.themes)
     : {};
 
-  await writeMod(buildModData(config.settings, plannedIds, edits), themes);
+  const patchNotes = results.map(({ name, details }) =>
+    stripVTControlCharacters(`${name}: ${details}`)
+  );
+  await writeMod(
+    buildModData(config.settings, plannedIds, edits, patchNotes),
+    themes
+  );
   // Lets the --install-hook check tell when Claude Code was updated since.
   await recordAppliedBinary(
     ccInstInfo.nativeInstallationPath!,
@@ -478,7 +696,7 @@ export const applyAsMod = async (
     );
   if (Object.keys(themes).length > 0)
     console.log(
-      'Pick your theme with /theme in Claude Code; its name ends in "(tweakcc)".'
+      'Your themes are listed in /theme with "(tweakcc)" after the name.'
     );
 
   const updatedConfig = await updateConfigFile(cfg => {

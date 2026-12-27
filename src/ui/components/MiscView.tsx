@@ -23,6 +23,21 @@ interface MiscItem {
 
 const ITEMS_PER_PAGE = 4;
 
+/** The items that also work on compiled builds, which have no JavaScript. */
+const WORKS_WHEN_COMPILED = new Set([
+  'showVersion',
+  'showPatches',
+  'expandThinking',
+  'hideStartupBanner',
+  'hideCtrlG',
+  'hideClawd',
+  'increaseFileReadLimit',
+  'suppressLineNumbers',
+  'enableContextLimitOverride',
+  'autoAcceptPlanMode',
+  'autoAcceptPlanModeEnv',
+]);
+
 // MCP batch size constraints
 const MCP_BATCH_SIZE_MIN = 1;
 const MCP_BATCH_SIZE_MAX = 20;
@@ -59,7 +74,8 @@ const STATUSLINE_THROTTLE_DEFAULT = 300;
 const STATUSLINE_THROTTLE_STEP = 50;
 
 export function MiscView({ onSubmit }: MiscViewProps) {
-  const { settings, updateSettings } = useContext(SettingsContext);
+  const { settings, updateSettings, isAotCompiled } =
+    useContext(SettingsContext);
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [showSudoWarning, setShowSudoWarning] = useState(false);
@@ -1078,7 +1094,9 @@ export function MiscView({ onSubmit }: MiscViewProps) {
                 <Box>
                   <Text dimColor>
                     {'  '}
-                    {item.description}
+                    {isAotCompiled && !WORKS_WHEN_COMPILED.has(item.id)
+                      ? 'Has no effect on Claude Code 2.1.339 and later yet'
+                      : item.description}
                   </Text>
                 </Box>
 

@@ -184,6 +184,9 @@ export interface ApplyCustomizationResult {
 // Patch Definitions (Single Source of Truth)
 // =============================================================================
 
+/** Shown inside Claude Code. */
+export const TWEAKCC_VERSION = '4.5.0';
+
 /**
  * All patch definitions with their metadata.
  * This is the single source of truth for patch IDs, names, groups, and descriptions.
@@ -789,7 +792,7 @@ export const buildPatchImplementations = (
       fn: c =>
         writePatchesAppliedIndication(
           c,
-          '4.5.0',
+          TWEAKCC_VERSION,
           legacyItems,
           showTweakccVersion,
           showPatchesApplied,

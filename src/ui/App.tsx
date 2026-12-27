@@ -27,6 +27,7 @@ export const SettingsContext = createContext({
   updateSettings: (_updateFn: (settings: Settings) => void) => {},
   changesApplied: false,
   ccVersion: '',
+  isAotCompiled: false,
 });
 
 export default function App({
@@ -172,6 +173,7 @@ Please reapply your changes by running \`${invocationCommand} --apply\`.`,
         updateSettings,
         changesApplied: config.changesApplied,
         ccVersion: startupCheckInfo.ccInstInfo?.version || '',
+        isAotCompiled: !!startupCheckInfo.ccInstInfo?.isAotCompiled,
       }}
     >
       <Box flexDirection="column">

@@ -14,8 +14,9 @@
 export type Token = string | number;
 
 /**
- * Replace one piece of text by another. `from` starts and ends with literal
- * text and alternates literals and captures; capture N is the Nth number.
+ * Replace one piece of text by another. `from` starts with literal text and
+ * alternates literals and captures; capture N is the Nth number. A capture at
+ * the end takes the rest of the text.
  */
 export interface Swap {
   from: Token[];
@@ -50,6 +51,39 @@ export interface ModData {
     /** The symbol's animation; null keeps Claude Code's own. */
     symbol: { frames: string[]; intervalMs: number; width: number } | null;
   } | null;
+  /** Claude Code's logo at startup; null leaves it alone. */
+  welcome: {
+    isHidden: boolean;
+    hasMascot: boolean;
+    /** null leaves out the "+ tweakcc" part. */
+    tweakccVersion: string | null;
+    /** What was applied, one line each; null leaves out the whole list. */
+    patches: string[] | null;
+  } | null;
+  userMessage: {
+    /** `{}` stands for the message. */
+    format: string;
+    text: Record<string, unknown>;
+    box: Record<string, unknown>;
+    /** A line drawn above and below, which no border style of Claude Code has. */
+    rule: { char: string; color: string } | null;
+  } | null;
+  highlighters: {
+    regex: string;
+    flags: string;
+    style: Record<string, unknown>;
+  }[];
+  /** Models by subagent type. */
+  subagentModels: Record<string, string>;
+  /** Names to try, in order, in folders without a CLAUDE.md. */
+  instructionFiles: string[];
+  /** `env` accepts plans only while TWEAKCC_AUTO_ACCEPT_PLAN is set. */
+  acceptPlans: 'always' | 'env' | null;
+  showThinking: boolean;
+  hideEditorHint: boolean;
+  hideLineNumbers: boolean;
+  raiseReadLimit: boolean;
+  useContextLimit: boolean;
 }
 
 declare const TWEAKCC_DATA: ModData;
@@ -58,25 +92,52 @@ declare const TWEAKCC_DATA: ModData;
 // for each Claude Code version and are not published as a package.
 interface Api {
   clock: { every(ms: number, run: () => void): { cancel(): void } };
-  command: { register(spec: Record<string, unknown>): Promise<unknown> };
-  env: { get(name: string): Promise<string | undefined> };
+  command: {
+    register(spec: Record<string, unknown>): Promise<unknown>;
+    run(input: { command: string; args: string }): Promise<unknown>;
+  };
+  env: {
+    get(name: string): Promise<string | undefined>;
+    set(name: string, value: string): Promise<unknown>;
+  };
+  fs: {
+    ancestors(request: { names: string[] }): Promise<AncestorFile[]>;
+  };
+  prompt: {
+    paint(args: { text: string; decorations: object[] }): Promise<unknown>;
+  };
   state: {
     get(ref: { plugin: string; key: string }): Promise<{ value?: unknown }>;
   };
   ui: {
     ask(question: string, options: string[]): Promise<string>;
     invalidate(event: string): void;
+    place(row: { id: string }): Promise<unknown>;
     resolve(e: unknown): Record<string, (props: object) => unknown>;
   };
+}
+interface AncestorFile {
+  dir: string;
+  name: string;
+  /** The file itself, then the files it imports. */
+  parts: { path: string; content: string }[];
 }
 interface TextBlock {
   type?: string;
   text?: string;
+  /** Of a tool call. */
+  id?: string;
+  name?: string;
+  /** Of a tool result. */
+  tool_use_id?: string;
+  content?: string | TextBlock[];
+  /** Of a tool that joined after the conversation started. */
+  tool?: { definition?: { input_schema?: unknown } };
 }
 interface ModelRequest {
   system?: string | TextBlock[];
   tools?: { input_schema?: unknown }[];
-  messages?: { content: string | TextBlock[] }[];
+  messages?: { role?: string; content: string | TextBlock[] }[];
 }
 type Next = ((e: unknown) => Promise<unknown>) & {
   origin: { plugin: string };
@@ -84,62 +145,92 @@ type Next = ((e: unknown) => Promise<unknown>) & {
 // Each hook states the event and result fields it reads; Claude Code checks
 // the real shapes when the hook answers.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Hook = ($: Api, e: any, next: any) => Promise<unknown>;
+type Hook = ($: Api, e: any, next: any) => Promise<unknown> | AsyncGenerator;
 export type On = (
   event: string,
   matcherOrHook: Record<string, string> | Hook,
   hook?: Hook
 ) => void;
 
+interface Match {
+  start: number;
+  end: number;
+  captures: string[];
+}
+
+/** Finds the first place at or after `pos` where `text` reads like `tokens`. */
+function findTokens(text: string, tokens: Token[], pos: number): Match | null {
+  const first = tokens[0] as string;
+  let start = text.indexOf(first, pos);
+  if (start < 0) return null;
+  let end = start + first.length;
+  const captures: string[] = [];
+  // Each literal is taken at its first occurrence after the previous one, which
+  // is what a lazy regex would capture. When one is missing, no later start can
+  // match either, so there is nothing to retry. A regex would retry anyway, and
+  // get very slow on a long prompt with many captures.
+  for (let i = 1; i < tokens.length; i += 2) {
+    const literal = tokens[i + 1] as string | undefined;
+    const at = literal === undefined ? text.length : text.indexOf(literal, end);
+    if (at < 0) return null;
+    if (i === 1 && literal !== undefined) {
+      // The first literal can be a common word. Its last occurrence before the
+      // capture is the one that belongs to this prompt.
+      start = Math.max(start, text.lastIndexOf(first, at - first.length));
+      end = start + first.length;
+    }
+    captures[tokens[i] as number] = text.slice(end, at);
+    end = at + (literal?.length ?? 0);
+  }
+  return { start, end, captures };
+}
+
 /** Applies `swap` everywhere `text` contains its `from`. */
 export function applySwap(text: string, { from, to }: Swap): string {
   let out = '';
   let pos = 0;
   for (;;) {
-    let start = text.indexOf(from[0] as string, pos);
-    if (start < 0) break;
-    let end = start + (from[0] as string).length;
-    const captures: string[] = [];
-    let found = true;
-    // Each literal is taken at its first occurrence after the previous one,
-    // which is what a lazy regex would capture. When one is missing, no later
-    // start can match either, so there is nothing to retry. A regex would
-    // retry anyway, and get very slow on a long prompt with many captures.
-    for (let i = 2; i < from.length; i += 2) {
-      const literal = from[i] as string;
-      const at = text.indexOf(literal, end);
-      if (at < 0) {
-        found = false;
-        break;
-      }
-      if (i === 2) {
-        // The first literal can be a common word. Its last occurrence before
-        // the capture is the one that belongs to this prompt.
-        const first = from[0] as string;
-        start = Math.max(start, text.lastIndexOf(first, at - first.length));
-        end = start + first.length;
-      }
-      captures.push(text.slice(end, at));
-      end = at + literal.length;
-    }
-    if (!found) break;
-
-    const original = text.slice(start, end);
+    const match = findTokens(text, from, pos);
+    if (!match) return out + text.slice(pos);
+    const { start, captures } = match;
+    let { end } = match;
     const replacement = to
       .map(token => (typeof token === 'string' ? token : captures[token]))
       .join('');
-    // An edit that only adds text still contains the original, so it would be
-    // added again each time the same text comes past (a subagent's prompt is
-    // seen by more than one hook). Leave text alone that already has the edit.
-    const offset = replacement.indexOf(original);
-    const alreadyEdited =
-      offset >= 0 &&
-      start >= offset &&
-      text.startsWith(replacement, start - offset);
-    out += text.slice(pos, start) + (alreadyEdited ? original : replacement);
+
+    // The same text can come past more than once: a subagent's prompt is seen by
+    // two hooks. An edit that adds text still finds its place in the result, and
+    // would add it again. In that case, look whether the result is there already.
+    const [opening] = to;
+    const isRepeatable =
+      typeof opening === 'string' && findTokens(replacement, from, 0);
+    const done = isRepeatable
+      ? findTokens(text, to, Math.max(pos, start - opening.length))
+      : null;
+    const isDone = done !== null && done.start <= start && done.end > start;
+    if (isDone) end = Math.max(end, done.end);
+    out +=
+      text.slice(pos, start) + (isDone ? text.slice(start, end) : replacement);
     pos = end;
   }
-  return out + text.slice(pos);
+}
+
+/** Applies the first attempt of `edit` that fits `text`. */
+export function applyEdit(text: string, { attempts }: PromptEdit): string {
+  for (const swaps of attempts) {
+    const edited = swaps.reduce(applySwap, text);
+    if (edited !== text) return edited;
+    // Nothing changed because an earlier pass did it already. Going on to the
+    // edited lines could change the same line in another part of the prompt.
+    const [{ to }] = swaps;
+    const literals = to.filter(token => typeof token === 'string');
+    const isDone =
+      typeof to[0] === 'string' &&
+      literals.join('').length >= 20 &&
+      findTokens(text, to, 0);
+    if (isDone) return text;
+  }
+  return text;
 }
 
 // Claude Code refuses a mod that passes `$` to anything but a function declared
@@ -166,19 +257,25 @@ async function activeToolset(
 }
 
 export function register(on: On): void {
-  const { prompts, toolsets, spinner } = TWEAKCC_DATA;
+  const {
+    prompts,
+    toolsets,
+    spinner,
+    welcome,
+    userMessage,
+    subagentModels,
+    instructionFiles,
+    acceptPlans,
+    hideLineNumbers,
+  } = TWEAKCC_DATA;
   const appliedPrompts = new Set<string>();
 
   const rewrite = (text: string, idPrefix = ''): string => {
-    for (const { id, attempts } of prompts) {
-      if (!id.startsWith(idPrefix)) continue;
-      for (const swaps of attempts) {
-        const edited = swaps.reduce(applySwap, text);
-        if (edited === text) continue;
-        appliedPrompts.add(id);
-        text = edited;
-        break;
-      }
+    for (const edit of prompts) {
+      if (!edit.id.startsWith(idPrefix)) continue;
+      const edited = applyEdit(text, edit);
+      if (edited !== text) appliedPrompts.add(edit.id);
+      text = edited;
     }
     return text;
   };
@@ -194,10 +291,6 @@ export function register(on: On): void {
         })),
       };
     });
-    on('tool.describe', async ($, e, next) => {
-      const answer = await next(e);
-      return { ...answer, description: rewrite(answer.description) };
-    });
     on('prompt.attachment', async ($, e, next) => {
       const answer = await next(e);
       return answer.text === null
@@ -209,8 +302,42 @@ export function register(on: On): void {
       return { ...answer, text: rewrite(answer.text) };
     });
 
+    on('command.run', { command: 'tweakcc' }, async () => {
+      const list = (applied: boolean) =>
+        prompts
+          .filter(({ id }) => appliedPrompts.has(id) === applied)
+          .map(({ id }) => `  ${id}`)
+          .join('\n') || '  (none)';
+      return {
+        text: `Prompt edits not used so far:\n${list(false)}\nUsed in this session:\n${list(true)}`,
+        isTextDisplayOnly: true,
+      };
+    });
+  }
+
+  if (prompts.length > 0 || hideLineNumbers) {
+    // With a Claude subscription, the API remembers the conversation and a
+    // request holds only what is new: a tool's result, but not the call that
+    // names the tool. So the names are collected as the tools run.
+    const toolNames = new Map<string, string>();
+    on('tool.check', async ($, e, next) => {
+      if (e.tool_use_id) toolNames.set(e.tool_use_id, e.tool);
+      return next(e);
+    });
+    on('tool.describe', async ($, e, next) => {
+      const answer = await next(e);
+      let description = rewrite(answer.description);
+      if (hideLineNumbers && e.tool === 'Read')
+        description = description.replace(
+          'returned using cat -n format, with line numbers starting at 1',
+          'returned as raw file content without line-number prefixes'
+        );
+      return { ...answer, description };
+    });
+
     // Subagent prompts, tool parameter descriptions and the compaction prompt
     // have no event of their own, so they are edited in the finished request.
+    // The same goes for line numbers, which Claude Code adds as it builds one.
     on('http.fetch', async ($, e, next: Next) => {
       const body: unknown = e.init?.body;
       if (
@@ -227,25 +354,16 @@ export function register(on: On): void {
       let edited = body;
       try {
         const request: ModelRequest = JSON.parse(body);
-        if (editRequest(request, rewrite)) edited = JSON.stringify(request);
+        const hasPromptEdits = editRequest(request, rewrite, toolNames);
+        const hasPlainFiles =
+          hideLineNumbers && removeLineNumbers(request, toolNames);
+        if (hasPromptEdits || hasPlainFiles) edited = JSON.stringify(request);
       } catch {
         // Not a model request.
       }
       return edited === body
         ? next(e)
         : next({ ...e, init: { ...e.init, body: edited } });
-    });
-
-    on('command.run', { command: 'tweakcc' }, async () => {
-      const list = (applied: boolean) =>
-        prompts
-          .filter(({ id }) => appliedPrompts.has(id) === applied)
-          .map(({ id }) => `  ${id}`)
-          .join('\n') || '  (none)';
-      return {
-        text: `Prompt edits not used so far:\n${list(false)}\nUsed in this session:\n${list(true)}`,
-        isTextDisplayOnly: true,
-      };
     });
   }
 
@@ -266,6 +384,12 @@ export function register(on: On): void {
       // breakPromptCache makes a switch count from the next request. Without
       // it, Claude keeps seeing the old tools until a new conversation.
       return { isOffered: false, breakPromptCache: true };
+    });
+    on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
+      const name = await activeToolset($, toolsets, picked);
+      return next(
+        name ? { ...e, props: { ...e.props, tail: `[${name}]` } } : e
+      );
     });
     on(
       'state.set',
@@ -295,6 +419,7 @@ export function register(on: On): void {
         };
       picked = name;
       $.ui.invalidate('tool.offer');
+      $.ui.invalidate('ui.render');
       return { text: `Toolset: ${name}` };
     });
   }
@@ -341,6 +466,15 @@ export function register(on: On): void {
         ],
       });
     });
+    const { verbs } = spinner;
+    if (verbs && verbs.length > 0)
+      // "Worked for 3s". The duration picks the verb, because this runs again
+      // for the same line and a random one would change on screen.
+      on('ui.render', { component: 'TurnDuration' }, async ($, e, next) => {
+        const verb = verbs[Math.floor(e.props.durationMs) % verbs.length];
+        const word = verb.replace(/ing$/, 'ed');
+        return next({ ...e, props: { ...e.props, word } });
+      });
     if (spinner.symbol) {
       const { intervalMs } = spinner.symbol;
       let animation: { cancel(): void } | null = null;
@@ -358,7 +492,243 @@ export function register(on: On): void {
     }
   }
 
+  if (welcome)
+    on('ui.render', { component: 'Welcome' }, async ($, e, next) => {
+      const { Box, Text } = $.ui.resolve(e);
+      const { version, model, plan, cwd } = e.props;
+      const badge = welcome.tweakccVersion
+        ? [
+            Text({
+              color: '#FF8400',
+              bold: true,
+              children: [`+ tweakcc v${welcome.tweakccVersion}`],
+            }),
+          ]
+        : [];
+      const rows = welcome.isHidden
+        ? badge
+        : welcome.hasMascot
+          ? [await next(e), ...badge]
+          : [
+              Box({
+                columnGap: 1,
+                children: [
+                  Text({ bold: true, children: ['Claude Code'] }),
+                  Text({ dimColor: true, children: [`v${version}`] }),
+                  ...badge,
+                ],
+              }),
+              Text({ dimColor: true, children: [`${model} · ${plan}`] }),
+              Text({ dimColor: true, children: [cwd] }),
+            ];
+      const bar = () =>
+        Text({ color: 'success', bold: true, children: ['┃ '] });
+      if (welcome.patches) {
+        const title = '✓ tweakcc patches are applied';
+        rows.push(
+          Box({
+            children: [
+              bar(),
+              Text({ color: 'success', bold: true, children: [title] }),
+            ],
+          }),
+          ...welcome.patches.map(patch =>
+            Box({
+              children: [
+                bar(),
+                Text({ dimColor: true, children: [`  * ${patch}`] }),
+              ],
+            })
+          )
+        );
+      }
+      return Box({ flexDirection: 'column', children: rows });
+    });
+
+  if (userMessage)
+    on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+      // Reports of background tasks and messages from other agents share this
+      // component, but the person didn't write them.
+      if (e.props.task || e.props.from) return next(e);
+      const { Box, Text } = $.ui.resolve(e);
+      const { format, text, box, rule } = userMessage;
+      const content = format.replaceAll('{}', () => e.props.text.trim());
+      const width = box.alignSelf
+        ? Math.max(...content.split('\n').map((line: string) => line.length)) +
+          2 * Number(box.paddingX ?? 0)
+        : (e.viewport?.columns ?? 80) - 4;
+      const line = () =>
+        rule
+          ? [
+              Text({
+                color: rule.color,
+                wrap: 'clip',
+                children: [rule.char.repeat(width)],
+              }),
+            ]
+          : [];
+      return Box({
+        flexDirection: 'column',
+        marginTop: 1,
+        children: [
+          ...line(),
+          Box({ ...box, children: [Text({ ...text, children: [content] })] }),
+          ...line(),
+        ],
+      });
+    });
+
+  const highlighters = TWEAKCC_DATA.highlighters.map(
+    ({ regex, flags, style }) => ({ regex: new RegExp(regex, flags), style })
+  );
+  if (highlighters.length > 0) {
+    const decorate = (text: string): object[] =>
+      highlighters.flatMap(({ regex, style }) =>
+        [...text.matchAll(regex)].map(({ index, 0: match }) => ({
+          start: index,
+          end: index + match.length,
+          ...style,
+        }))
+      );
+    on('prompt.edit', async ($, e, next) => {
+      const box = await next(e);
+      return {
+        ...box,
+        decorations: [...(box.decorations ?? []), ...decorate(box.text)],
+      };
+    });
+    // Text that wasn't typed, such as an earlier prompt brought back with Up.
+    on('prompt.change', async ($, e, next: Next) => {
+      const decorations = decorate(e.text);
+      if (decorations.length > 0)
+        await $.prompt.paint({ text: e.text, decorations });
+      return next(e);
+    });
+  }
+
+  if (Object.keys(subagentModels).length > 0)
+    on('agent.spawn', async ($, e, next: Next) => {
+      const model = subagentModels[e.subagentType];
+      // Claude can ask for a model itself, and that wins, as it does over the
+      // model an agent's own definition names.
+      return next(
+        model && !e.model && e.provider.plugin === 'engine'
+          ? { ...e, model }
+          : e
+      );
+    });
+
+  if (instructionFiles.length > 0)
+    on('prompt.context', async ($, e, next) => {
+      const answer = await next(e);
+      const files = answer.instructionFiles ?? e.instructionFiles;
+      // Another mod rewrote the text, so the files behind it are unknown.
+      if (!files) return answer;
+      const standard = ['CLAUDE.md', '.claude/CLAUDE.md'];
+      const found = await $.fs.ancestors({
+        names: [...standard, ...instructionFiles],
+      });
+      const loaded = new Set(files.map((file: { path: string }) => file.path));
+      const added: object[] = [];
+      for (const dir of new Set(found.map(file => file.dir))) {
+        const here = found.filter(file => file.dir === dir);
+        if (here.some(({ name }) => standard.includes(name))) continue;
+        const [first] = instructionFiles.flatMap(
+          name => here.find(file => file.name === name) ?? []
+        );
+        // Claude Code reads AGENTS.md by itself when no folder has a CLAUDE.md.
+        for (const { path, content } of first.parts)
+          if (!loaded.has(path)) added.push({ path, kind: 'project', content });
+      }
+      return added.length > 0
+        ? { ...answer, instructionFiles: [...files, ...added] }
+        : answer;
+    });
+
+  if (acceptPlans)
+    on(
+      'classic.PermissionRequest',
+      { tool_name: 'ExitPlanMode' },
+      async ($, e, next: Next) => {
+        const isOff = /^(0|false|no|off)?$/i.test(
+          (await $.env.get('TWEAKCC_AUTO_ACCEPT_PLAN')) ?? ''
+        );
+        if (acceptPlans === 'env' && isOff) return next(e);
+        return {
+          decision: {
+            behavior: 'allow',
+            // Claude Code asks anyway when the input isn't handed back.
+            updatedInput: e.tool_input,
+            updatedPermissions: [
+              { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+            ],
+          },
+        };
+      }
+    );
+
+  if (TWEAKCC_DATA.hideEditorHint)
+    on('ui.offer', { id: 'external-editor-hint' }, async () => ({
+      isShown: false,
+    }));
+
+  if (TWEAKCC_DATA.showThinking) {
+    // Without this setting the API sends no thinking text at all. Answering the
+    // read changes it for this session only, not in the user's settings file.
+    on('settings.read', async ($, e, next) => {
+      const read = await next(e);
+      if (e.source || !read.value) return read;
+      return { value: { showThinkingSummaries: true, ...read.value } };
+    });
+    const thoughts = new Map<string, string>();
+    on('turn.step', async function* ($, e, next) {
+      const stream = next(e);
+      let thought = '';
+      try {
+        for (;;) {
+          const { value, done } = await stream.next();
+          if (!done && value.kind === 'thinking') thought += value.text;
+          // The row goes below the latest message, so it's placed when the
+          // thinking has ended and what follows isn't in the transcript yet.
+          else if (thought && !e.agentId && (done || value.kind !== 'engine')) {
+            const id = `thought-${Date.now()}`;
+            thoughts.set(id, thought.trim());
+            thought = '';
+            await $.ui.place({ id });
+          }
+          if (done) return value;
+          yield value;
+        }
+      } finally {
+        // Reached early when the user interrupts; ends the request as well.
+        await stream.return?.();
+      }
+    });
+    on('ui.render', { component: 'Placed' }, async ($, e, next) => {
+      const thought = thoughts.get(e.props.id);
+      if (e.props.plugin !== 'tweakcc' || !thought) return next(e);
+      const { Box, Text } = $.ui.resolve(e);
+      return Box({
+        marginTop: 1,
+        children: [
+          Text({ dimColor: true, children: ['∴ '] }),
+          Text({ children: [thought] }),
+        ],
+      });
+    });
+  }
+
   on('session.start', async ($, e, next: Next) => {
+    if (TWEAKCC_DATA.raiseReadLimit)
+      await $.env.set('CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS', '1000000');
+    const contextLimit =
+      TWEAKCC_DATA.useContextLimit &&
+      (await $.env.get('CLAUDE_CODE_CONTEXT_LIMIT'));
+    if (contextLimit)
+      await $.env.set('CLAUDE_CODE_AUTO_COMPACT_WINDOW', contextLimit);
+    const color = await $.env.get('TWEAKCC_SESSION_COLOR');
+    // Not awaited: a command waits for the session, which waits for this hook.
+    if (color) $.command.run({ command: 'color', args: color }).catch(() => {});
     if (prompts.length > 0)
       await $.command.register({
         name: 'tweakcc',
@@ -377,7 +747,8 @@ export function register(on: On): void {
 /** Edits a model request in place; answers whether anything changed. */
 export function editRequest(
   request: ModelRequest,
-  rewrite: (text: string, idPrefix?: string) => string
+  rewrite: (text: string, idPrefix?: string) => string,
+  toolNames: ReadonlyMap<string, string> = new Map()
 ): boolean {
   let changed = false;
   const edit = <K extends string>(
@@ -408,12 +779,62 @@ export function editRequest(
     Object.values(schema).forEach(editSchema);
   };
 
+  for (const { tool, result } of toolResults(request, toolNames))
+    if (!RETURNS_CONTENT.test(tool)) editBlocks(result, 'content');
   editBlocks(request, 'system');
   for (const tool of request.tools ?? []) editSchema(tool.input_schema);
+  const isOwn = ({ role }: { role?: string }) => role === 'system';
+  // Claude Code's own words inside the conversation, and tools that joined it.
+  for (const message of request.messages?.filter(isOwn) ?? []) {
+    editBlocks(message, 'content');
+    if (typeof message.content !== 'string')
+      for (const { tool } of message.content)
+        editSchema(tool?.definition?.input_schema);
+  }
   // Claude Code sends some agent prompts, such as the compaction one, as the
   // last message. Other edits stay out of messages, where the same words can
   // be something the user typed or pasted.
-  const last = request.messages?.at(-1);
+  const last = request.messages?.filter(message => !isOwn(message)).at(-1);
   if (last) editBlocks(last, 'content', 'agent-prompt-');
+  return changed;
+}
+
+/** Tools whose results are files, web pages or output, not Claude Code's words. */
+const RETURNS_CONTENT =
+  /^(Read|Bash|PowerShell|Grep|Glob|WebFetch|WebSearch|mcp__.*)$/;
+
+/** Every tool result in the conversation, with the name of its tool. */
+function* toolResults(
+  request: ModelRequest,
+  toolNames: ReadonlyMap<string, string>
+) {
+  const names = new Map<string | undefined, string>(toolNames);
+  for (const { content } of request.messages ?? []) {
+    if (typeof content === 'string') continue;
+    for (const block of content) {
+      if (block.type === 'tool_use') names.set(block.id, block.name ?? '');
+      const tool = names.get(block.tool_use_id);
+      if (block.type === 'tool_result' && tool) yield { tool, result: block };
+    }
+  }
+}
+
+/** Takes the numbers off the lines of files Claude has read. */
+export function removeLineNumbers(
+  request: ModelRequest,
+  toolNames: ReadonlyMap<string, string> = new Map()
+): boolean {
+  let changed = false;
+  const strip = (text: string | undefined) => {
+    const plain = text?.replace(/^ *\d+(\t|→)/gm, '');
+    if (plain !== text) changed = true;
+    return plain;
+  };
+  for (const { tool, result } of toolResults(request, toolNames)) {
+    if (tool !== 'Read') continue;
+    if (typeof result.content === 'string')
+      result.content = strip(result.content);
+    else for (const part of result.content ?? []) part.text = strip(part.text);
+  }
   return changed;
 }
