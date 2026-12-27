@@ -14,7 +14,11 @@ import chalk from 'chalk';
 import { diffLines } from 'diff';
 import stringWidth from 'string-width';
 
-import { readClaudeCodeTheme, THEME_PREFIX, themeSlug } from '../utils';
+import {
+  getCurrentClaudeCodeTheme,
+  modThemeName,
+  readClaudeCodeTheme,
+} from '../utils';
 import { recordAppliedBinary } from '../appliedRecord';
 import {
   claudeSettingsFile,
@@ -339,10 +343,7 @@ export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
       )
     );
     if (Object.keys(overrides).length === 0) continue;
-    let slug = themeSlug(theme.id);
-    // "my own" and "my-own" are different themes with the same file name.
-    while (files[`${slug}.json`]) slug += '-2';
-    files[`${slug}.json`] = {
+    files[`${encodeURIComponent(theme.id)}.json`] = {
       name: `${theme.name} (tweakcc)`,
       base: base?.id ?? (isLightColor(theme.colors.text) ? 'dark' : 'light'),
       overrides,
@@ -359,18 +360,15 @@ export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
  */
 export const selectTheme = async (files: string[]): Promise<boolean> => {
   const theme = readClaudeCodeTheme();
-  const isOurs = theme.startsWith(THEME_PREFIX);
-  const id = isOurs ? theme.slice(THEME_PREFIX.length) : themeSlug(theme);
+  const id = getCurrentClaudeCodeTheme();
   const isStock = DEFAULT_SETTINGS.themes.some(
     stock => stock.id === id && id !== 'monochrome'
   );
-  const wanted = files.includes(`${id}.json`)
-    ? THEME_PREFIX + id
-    : isOurs
-      ? isStock
-        ? id
-        : 'dark'
-      : theme;
+  let wanted = theme;
+  if (files.includes(`${encodeURIComponent(id)}.json`))
+    wanted = modThemeName(id);
+  // A theme of the mod that isn't in it anymore.
+  else if (theme === modThemeName(id)) wanted = isStock ? id : 'dark';
   if (wanted === theme) return false;
   const file = claudeSettingsFile();
   const settings = await readClaudeSettings(file);

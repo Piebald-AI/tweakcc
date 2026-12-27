@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../defaultSettings';
 import { isAotCompiled } from '../nativeInstallationLoader';
 import { Settings, Theme } from '../types';
-import { readClaudeCodeTheme, setCurrentClaudeCodeTheme } from '../utils';
+import {
+  getCurrentClaudeCodeTheme,
+  readClaudeCodeTheme,
+  setCurrentClaudeCodeTheme,
+} from '../utils';
 import {
   buildModData,
   buildPromptEdit,
@@ -533,8 +537,8 @@ describe('buildThemeFiles', () => {
     };
     const similar = { ...own, id: 'my-own' };
     expect(Object.keys(buildThemeFiles([own, similar]))).toEqual([
+      'my%20own.json',
       'my-own.json',
-      'my-own-2.json',
     ]);
     expect(buildThemeFiles([dark, light, own])).toEqual({
       'dark.json': {
@@ -542,7 +546,7 @@ describe('buildThemeFiles', () => {
         base: 'dark',
         overrides: { claude: 'rgb(1,2,3)' },
       },
-      'my-own.json': {
+      'my%20own.json': {
         name: 'Mine (tweakcc)',
         base: 'light',
         overrides: own.colors,
@@ -631,9 +635,11 @@ describe('files in the Claude Code folder', () => {
     setCurrentClaudeCodeTheme('light');
     expect(readClaudeCodeTheme()).toBe('light');
     await fs.mkdir(path.join(getModDir(), 'themes'), { recursive: true });
-    await write('skills/tweakcc/themes/my-own.json', {});
+    await write('skills/tweakcc/themes/my%20own.json', {});
     setCurrentClaudeCodeTheme('my own');
-    expect(readClaudeCodeTheme()).toBe('custom:tweakcc:my-own');
+    expect(readClaudeCodeTheme()).toBe('custom:tweakcc:my%20own');
+    // The menu's previews look the theme up by its own ID.
+    expect(getCurrentClaudeCodeTheme()).toBe('my own');
   });
 
   it('resets the theme of a mod that is gone, for older versions too', async () => {

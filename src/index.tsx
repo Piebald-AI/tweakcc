@@ -504,7 +504,9 @@ async function handleApplyMode(
     const apply = ccInstInfo.isAotCompiled ? applyAsMod : applyCustomization;
     const { results } = await apply(config, ccInstInfo, patchFilter);
     // Only now, so that a failed apply doesn't cost the user the mod.
-    if (!ccInstInfo.isAotCompiled) await retireMod();
+    const isPatched =
+      results.some(r => r.applied) || !results.some(r => r.failed);
+    if (!ccInstInfo.isAotCompiled && isPatched) await retireMod();
 
     // Print patch results
     printPatchResults(results, patchFilter);

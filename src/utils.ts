@@ -44,7 +44,11 @@ export const verbose = (message: any, ...optionalParams: any[]) => {
 };
 
 /** Leads the names of the themes in tweakcc's mod. */
-export const THEME_PREFIX = 'custom:tweakcc:';
+const THEME_PREFIX = 'custom:tweakcc:';
+
+/** What Claude Code calls a theme of tweakcc's mod. */
+export const modThemeName = (id: string): string =>
+  THEME_PREFIX + encodeURIComponent(id);
 
 /** Where Claude Code keeps the theme: settings.json, or .claude.json before. */
 const themeFiles = (): string[] => {
@@ -69,11 +73,11 @@ export function readClaudeCodeTheme(): string {
 }
 
 export function getCurrentClaudeCodeTheme(): string {
-  return readClaudeCodeTheme().replace(THEME_PREFIX, '');
+  const theme = readClaudeCodeTheme();
+  return theme.startsWith(THEME_PREFIX)
+    ? decodeURIComponent(theme.slice(THEME_PREFIX.length))
+    : theme;
 }
-
-/** A theme's file name in the mod, without the extension. */
-export const themeSlug = (id: string): string => id.replace(/[^\w-]/g, '-');
 
 export function setCurrentClaudeCodeTheme(themeId: string): void {
   const [settingsFile, oldFile] = themeFiles();
@@ -85,12 +89,11 @@ export function setCurrentClaudeCodeTheme(themeId: string): void {
       fsSync.existsSync(settingsFile) && read(settingsFile).theme
         ? settingsFile
         : oldFile;
-    const slug = themeSlug(themeId);
     const inMod = path.join(
       path.dirname(settingsFile),
-      `skills/tweakcc/themes/${slug}.json`
+      `skills/tweakcc/themes/${encodeURIComponent(themeId)}.json`
     );
-    const theme = fsSync.existsSync(inMod) ? THEME_PREFIX + slug : themeId;
+    const theme = fsSync.existsSync(inMod) ? modThemeName(themeId) : themeId;
     fsSync.writeFileSync(
       file,
       JSON.stringify({ ...read(file), theme }, null, 2)
