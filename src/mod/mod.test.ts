@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../defaultSettings';
 import { isAotCompiled } from '../nativeInstallationLoader';
 import { Settings, Theme } from '../types';
+import { readClaudeCodeTheme, setCurrentClaudeCodeTheme } from '../utils';
 import {
   buildModData,
   buildPromptEdit,
   buildThemeFiles,
   getModDir,
   installFolder,
+  retireMod,
   selectTheme,
 } from './generate';
 import {
@@ -614,6 +616,31 @@ describe('files in the Claude Code folder', () => {
     // A theme that exists nowhere else has no stock version to go back to.
     expect(await after('custom:tweakcc:mine', [])).toBe('dark');
     expect(await after('custom:other:dark', [])).toBe('custom:other:dark');
+  });
+
+  it('selects a theme from the menu, with or without settings.json', async () => {
+    const write = (file: string, data: object) =>
+      fs.writeFile(path.join(dir, file), JSON.stringify(data));
+    await write('.claude.json', { theme: 'dark', keep: 1 });
+    setCurrentClaudeCodeTheme('light');
+    expect(
+      JSON.parse(await fs.readFile(path.join(dir, '.claude.json'), 'utf8'))
+    ).toEqual({ theme: 'light', keep: 1 });
+
+    await write('settings.json', { theme: 'dark' });
+    setCurrentClaudeCodeTheme('light');
+    expect(readClaudeCodeTheme()).toBe('light');
+    await fs.mkdir(path.join(getModDir(), 'themes'), { recursive: true });
+    await write('skills/tweakcc/themes/my-own.json', {});
+    setCurrentClaudeCodeTheme('my own');
+    expect(readClaudeCodeTheme()).toBe('custom:tweakcc:my-own');
+  });
+
+  it('resets the theme of a mod that is gone, for older versions too', async () => {
+    const file = path.join(dir, 'settings.json');
+    await fs.writeFile(file, '{"theme":"custom:tweakcc:dark"}');
+    await retireMod();
+    expect(readClaudeCodeTheme()).toBe('dark');
   });
 
   it('finds the theme where older versions kept it', async () => {

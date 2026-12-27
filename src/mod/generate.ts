@@ -14,7 +14,7 @@ import chalk from 'chalk';
 import { diffLines } from 'diff';
 import stringWidth from 'string-width';
 
-import { readClaudeCodeTheme, THEME_PREFIX } from '../utils';
+import { readClaudeCodeTheme, THEME_PREFIX, themeSlug } from '../utils';
 import { recordAppliedBinary } from '../appliedRecord';
 import {
   claudeSettingsFile,
@@ -326,8 +326,6 @@ const isLightColor = (color: string): boolean => {
   return r * 0.299 + g * 0.587 + b * 0.114 > 127;
 };
 
-const themeSlug = (id: string): string => id.replace(/[^\w-]/g, '-');
-
 /** Theme files, by file name, for every theme that differs from stock. */
 export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
   const files: Record<string, unknown> = {};
@@ -582,11 +580,12 @@ const isModInstalled = (): boolean => {
 };
 
 /**
- * Removes the mod before an older Claude Code is patched or restored, which
- * would load it as well. Others can use the folder's name there.
+ * Removes the mod when an older Claude Code is patched or restored, which would
+ * load it as well. Leaves a folder alone that isn't tweakcc's.
  */
 export const retireMod = async (): Promise<void> => {
-  if (isModOurs()) await removeMod();
+  // Without a folder, the theme of a half-finished removal can be left.
+  if (isModOurs() || !fsSync.existsSync(getModDir())) await removeMod();
 };
 
 /** Undoes `applyAsMod`; false when there is nothing to undo. */

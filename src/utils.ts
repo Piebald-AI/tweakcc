@@ -72,15 +72,29 @@ export function getCurrentClaudeCodeTheme(): string {
   return readClaudeCodeTheme().replace(THEME_PREFIX, '');
 }
 
+/** A theme's file name in the mod, without the extension. */
+export const themeSlug = (id: string): string => id.replace(/[^\w-]/g, '-');
+
 export function setCurrentClaudeCodeTheme(themeId: string): void {
   const [settingsFile, oldFile] = themeFiles();
+  const read = (file: string) =>
+    JSON.parse(fsSync.readFileSync(file, 'utf8')) as { theme?: string };
   try {
-    const settings = JSON.parse(fsSync.readFileSync(settingsFile, 'utf8'));
     // A theme in settings.json wins, so that is the one to change.
-    const file = settings.theme ? settingsFile : oldFile;
-    const ccConfig = JSON.parse(fsSync.readFileSync(file, 'utf8'));
-    ccConfig.theme = themeId;
-    fsSync.writeFileSync(file, JSON.stringify(ccConfig, null, 2));
+    const file =
+      fsSync.existsSync(settingsFile) && read(settingsFile).theme
+        ? settingsFile
+        : oldFile;
+    const slug = themeSlug(themeId);
+    const inMod = path.join(
+      path.dirname(settingsFile),
+      `skills/tweakcc/themes/${slug}.json`
+    );
+    const theme = fsSync.existsSync(inMod) ? THEME_PREFIX + slug : themeId;
+    fsSync.writeFileSync(
+      file,
+      JSON.stringify({ ...read(file), theme }, null, 2)
+    );
   } catch {
     // Do nothing.
   }

@@ -502,8 +502,9 @@ async function handleApplyMode(
     // Apply the customizations
     console.log('Applying customizations...');
     const apply = ccInstInfo.isAotCompiled ? applyAsMod : applyCustomization;
-    if (!ccInstInfo.isAotCompiled) await retireMod();
     const { results } = await apply(config, ccInstInfo, patchFilter);
+    // Only now, so that a failed apply doesn't cost the user the mod.
+    if (!ccInstInfo.isAotCompiled) await retireMod();
 
     // Print patch results
     printPatchResults(results, patchFilter);
