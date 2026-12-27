@@ -10,6 +10,8 @@ import {
   buildModData,
   buildPromptEdit,
   buildThemeFiles,
+  getModDir,
+  installFolder,
   selectTheme,
 } from './generate';
 import {
@@ -91,6 +93,20 @@ describe('prompt edits', () => {
     expect(applyEdit('Note: Use the Read tool to read files.', edit)).toBe(
       'Note: Read: Use the Read tool to read files.'
     );
+  });
+
+  it('knows a value whose end looks like the text after it', () => {
+    const before = 'Use model ${MODEL} for this task.';
+    const edit = buildPromptEdit(
+      'x',
+      before,
+      `\${MODEL}: ${before} Model: \${MODEL}.`
+    );
+    const once = applyEdit('Use model claude-4.6 for this task.', edit);
+    expect(once).toBe(
+      'claude-4.6: Use model claude-4.6 for this task. Model: claude-4.6.'
+    );
+    expect(applyEdit(once, edit)).toBe(once);
   });
 
   it('adds text after a value that ends the prompt, once', () => {
@@ -502,7 +518,7 @@ describe('buildThemeFiles', () => {
   });
 });
 
-describe('selectTheme', () => {
+describe('files in the Claude Code folder', () => {
   let dir: string;
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tweakcc-theme-'));
@@ -513,6 +529,28 @@ describe('selectTheme', () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true });
+  });
+
+  it('keeps the installed mod when the new one cannot take its place', async () => {
+    const mod = (text: string) => ({
+      'hooks/data0.js': text,
+      '.claude-plugin/plugin.json': '{"name":"tweakcc"}',
+    });
+    const installed = () =>
+      fs.readFile(path.join(getModDir(), 'hooks/data0.js'), 'utf8');
+    await installFolder(mod('one'));
+    await installFolder(mod('two'));
+    expect(await installed()).toBe('two');
+
+    const { rename } = fs;
+    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      // Only the new folder is held open by another program.
+      if (/\.tweakcc-\d+$/.test(String(from))) throw new Error('EPERM');
+      return rename(from, to);
+    });
+    await expect(installFolder(mod('three'))).rejects.toThrow('EPERM');
+    expect(await installed()).toBe('two');
+    expect(await fs.readdir(path.dirname(getModDir()))).toEqual(['tweakcc']);
   });
 
   const after = async (theme: string | undefined, files: string[]) => {

@@ -353,7 +353,9 @@ async function extractVersionFromNativeBinary(
   binaryPath: string
 ): Promise<string> {
   if (await isAotCompiled(binaryPath)) {
-    const { stdout } = await promisify(execFile)(binaryPath, ['--version']);
+    const { stdout } = await promisify(execFile)(binaryPath, ['--version'], {
+      timeout: 30_000,
+    });
     const version = stdout.match(/^\d+\.\d+\.\d+/)?.[0];
     if (!version)
       throw new Error(`Unexpected --version output from ${binaryPath}`);

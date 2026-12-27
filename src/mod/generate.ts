@@ -566,27 +566,27 @@ export const getModDir = (): string =>
   path.join(getClaudeConfigDir(), 'skills', MOD_NAME);
 
 /**
- * Deletes the mod folder. Answers false when there is none, and refuses to
- * touch a folder of the same name that tweakcc did not write.
+ * Whether the mod folder exists. Refuses to go on with a folder of the same
+ * name that tweakcc did not write.
  */
-const deleteModFolder = async (): Promise<boolean> => {
+const isModInstalled = (): boolean => {
   const dir = getModDir();
   if (!fsSync.existsSync(dir)) return false;
   const manifest = path.join(dir, '.claude-plugin', 'plugin.json');
   const isOurs =
     fsSync.existsSync(manifest) &&
-    JSON.parse(await fs.readFile(manifest, 'utf8')).name === MOD_NAME;
+    JSON.parse(fsSync.readFileSync(manifest, 'utf8')).name === MOD_NAME;
   if (!isOurs)
     throw new InstallationDetectionError(
       `${dir} was not created by tweakcc. Move it elsewhere and try again.`
     );
-  await fs.rm(dir, { recursive: true });
   return true;
 };
 
 /** Undoes `applyAsMod`; false when there is nothing to undo. */
 export const removeMod = async (): Promise<boolean> => {
-  const removed = await deleteModFolder();
+  const removed = isModInstalled();
+  if (removed) await fs.rm(getModDir(), { recursive: true });
   // Also without a folder: an earlier restore may have failed halfway.
   const hadTheme = await selectTheme([]);
   return removed || hadTheme;
@@ -629,6 +629,36 @@ const buildCodeFiles = async (
   return files;
 };
 
+/** Puts `files` in the mod folder; the mod that was there stays if it fails. */
+export const installFolder = async (
+  files: Record<string, string>
+): Promise<void> => {
+  const dir = getModDir();
+  const hasOld = isModInstalled();
+  // Both are next to the mod, because skills/ can be a link to another disk and
+  // a folder can't be renamed across disks.
+  const draft = path.join(path.dirname(dir), `.tweakcc-${process.pid}`);
+  const old = `${draft}-old`;
+  try {
+    for (const [name, contents] of Object.entries(files)) {
+      const file = path.join(draft, name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, contents);
+    }
+    if (hasOld) await fs.rename(dir, old);
+    try {
+      // Fails on Windows while another program has one of the files open.
+      await fs.rename(draft, dir);
+    } catch (error) {
+      if (hasOld) await fs.rename(old, dir);
+      throw error;
+    }
+    await fs.rm(old, { recursive: true, force: true });
+  } finally {
+    await fs.rm(draft, { recursive: true, force: true });
+  }
+};
+
 const writeMod = async (
   data: ModData,
   themes: Record<string, unknown>
@@ -648,21 +678,7 @@ const writeMod = async (
     author: { name: 'Piebald LLC' },
   });
 
-  // Written under another name first, so that a full disk can't leave half a mod
-  // where a working one was. It has to be in the same folder: skills/ can be a
-  // link to another disk, and a folder can't be renamed across disks.
-  const draft = path.join(path.dirname(getModDir()), `.tweakcc-${process.pid}`);
-  try {
-    for (const [name, contents] of Object.entries(files)) {
-      const file = path.join(draft, name);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, contents);
-    }
-    await deleteModFolder();
-    await fs.rename(draft, getModDir());
-  } finally {
-    await fs.rm(draft, { recursive: true, force: true });
-  }
+  await installFolder(files);
   await selectTheme(Object.keys(themes));
 };
 

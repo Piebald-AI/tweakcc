@@ -179,7 +179,9 @@ function findTokens(text: string, tokens: Token[], pos: number): Match | null {
       start = Math.max(start, text.lastIndexOf(first, at - first.length));
       end = start + first.length;
     }
-    captures[tokens[i] as number] = text.slice(end, at);
+    // The first one counts where a value occurs twice. A later one can be cut
+    // short, when the text after it also occurs inside the value.
+    captures[tokens[i] as number] ??= text.slice(end, at);
     end = at + (literal?.length ?? 0);
   }
   return { start, end, captures };
