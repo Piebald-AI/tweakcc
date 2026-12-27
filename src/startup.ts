@@ -6,7 +6,7 @@ import {
   getPendingCandidates,
 } from './installationDetection';
 import { clearAppliedRecord } from './appliedRecord';
-import { removeMod } from './mod/generate';
+import { getModDir, removeMod } from './mod/generate';
 import { isAotCompiled } from './nativeInstallationLoader';
 import { doesFileExist } from './utils';
 import {
@@ -98,14 +98,18 @@ export async function completeStartupCheck(
       ccInstInfo.nativeInstallationPath
     );
     // tweakcc never writes to these builds, so there is nothing to back up,
-    // and an update leaves the customizations in place.
-    if (ccInstInfo.isAotCompiled)
+    // and an update leaves the customizations in place. The exception is the
+    // update from a build that was patched: its customizations are gone.
+    if (ccInstInfo.isAotCompiled) {
+      const isLost =
+        config.changesApplied && !(await doesFileExist(getModDir()));
       return {
-        wasUpdated: false,
-        oldVersion: null,
-        newVersion: null,
+        wasUpdated: isLost,
+        oldVersion: isLost ? config.ccVersion : null,
+        newVersion: isLost ? ccInstInfo.version : null,
         ccInstInfo,
       };
+    }
   }
 
   const realVersion = ccInstInfo.version;

@@ -185,6 +185,15 @@ function findTokens(text: string, tokens: Token[], pos: number): Match | null {
   return { start, end, captures };
 }
 
+/** Finds text that an edit has already changed. */
+function findResult(text: string, to: Token[], start: number): Match | null {
+  // A value at the start has no text before it to mark where it begins.
+  const tokens = typeof to[0] === 'number' ? to.slice(1) : to;
+  if (tokens.length === 0) return null;
+  const opening = tokens[0] as string;
+  return findTokens(text, tokens, Math.max(0, start - opening.length));
+}
+
 /** Applies `swap` everywhere `text` contains its `from`. */
 export function applySwap(text: string, { from, to }: Swap): string {
   let out = '';
@@ -201,12 +210,8 @@ export function applySwap(text: string, { from, to }: Swap): string {
     // The same text can come past more than once: a subagent's prompt is seen by
     // two hooks. An edit that adds text still finds its place in the result, and
     // would add it again. In that case, look whether the result is there already.
-    const [opening] = to;
-    const isRepeatable =
-      typeof opening === 'string' && findTokens(replacement, from, 0);
-    const done = isRepeatable
-      ? findTokens(text, to, Math.max(pos, start - opening.length))
-      : null;
+    const isRepeatable = findTokens(replacement, from, 0) !== null;
+    const done = isRepeatable ? findResult(text, to, start) : null;
     const isDone = done !== null && done.start <= start && done.end > start;
     if (isDone) end = Math.max(end, done.end);
     out +=
@@ -224,11 +229,7 @@ export function applyEdit(text: string, { attempts }: PromptEdit): string {
     // edited lines could change the same line in another part of the prompt.
     const [{ to }] = swaps;
     const literals = to.filter(token => typeof token === 'string');
-    const isDone =
-      typeof to[0] === 'string' &&
-      literals.join('').length >= 20 &&
-      findTokens(text, to, 0);
-    if (isDone) return text;
+    if (literals.join('').length >= 20 && findResult(text, to, 0)) return text;
   }
   return text;
 }

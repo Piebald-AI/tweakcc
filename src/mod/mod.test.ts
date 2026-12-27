@@ -78,6 +78,17 @@ describe('prompt edits', () => {
     expect(applyEdit(once, edit)).toBe(once);
   });
 
+  it('puts a value in front once', () => {
+    const edit = buildPromptEdit(
+      'x',
+      'Use the ${READ} tool to read files.',
+      '${READ}: Use the ${READ} tool to read files.'
+    );
+    const once = applyEdit('Use the Read tool to read files.', edit);
+    expect(once).toBe('Read: Use the Read tool to read files.');
+    expect(applyEdit(once, edit)).toBe(once);
+  });
+
   it('adds text after a value that ends the prompt, once', () => {
     const open = 'These are the rules of this place:\n${RULES}';
     const edit = buildPromptEdit('x', open, `${open}\nBe kind.`);
@@ -467,6 +478,11 @@ describe('buildThemeFiles', () => {
       id: 'my own',
       name: 'Mine',
     };
+    const similar = { ...own, id: 'my-own' };
+    expect(Object.keys(buildThemeFiles([own, similar]))).toEqual([
+      'my-own.json',
+      'my-own-2.json',
+    ]);
     expect(buildThemeFiles([dark, light, own])).toEqual({
       'dark.json': {
         name: `${dark.name} (tweakcc)`,

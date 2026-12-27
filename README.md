@@ -175,7 +175,7 @@ You can also create custom patches using tweakcc without having to fork it or op
 
 ### Claude Code 2.1.339 and later
 
-Claude Code is now compiled to machine code, so there is no `cli.js` left to patch. On these versions, `tweakcc --apply` writes a [mod](https://code.claude.com/docs/en/plugins/mods/overview.md) to `~/.claude/skills/tweakcc/` and leaves the Claude Code program alone. Your customizations keep working after a Claude Code update, and `tweakcc --restore` deletes the folder.
+Claude Code is now compiled to machine code, so there is no `cli.js` left to patch. On these versions, `tweakcc --apply` writes a [mod](https://code.claude.com/docs/en/plugins/mods/overview.md) to `~/.claude/skills/tweakcc/` and leaves the Claude Code program alone. If you set `CLAUDE_CONFIG_DIR`, the mod goes in that folder instead of `~/.claude`. Your customizations keep working after a Claude Code update, and `tweakcc --restore` deletes the folder.
 
 Your existing `config.json` and prompt files work as they are. These features are available:
 

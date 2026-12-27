@@ -131,6 +131,8 @@ Please reapply your changes by running \`${invocationCommand} --apply\`.`,
         break;
       case MainMenuItem.RESTORE_ORIGINAL:
         if (startupCheckInfo.ccInstInfo) {
+          const showError = (error: Error) =>
+            setNotification({ message: error.message, type: 'error' });
           restoreOriginal(startupCheckInfo.ccInstInfo).then(restored => {
             if (!restored) {
               setNotification({
@@ -146,7 +148,7 @@ Please reapply your changes by running \`${invocationCommand} --apply\`.`,
               type: 'success',
             });
             updateSettings(() => {});
-          });
+          }, showError);
         }
         break;
       case MainMenuItem.OPEN_CONFIG:

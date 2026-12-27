@@ -262,13 +262,15 @@ const isInProgram = (program: Buffer, edit: PromptEdit): boolean =>
 const collectPromptEdits = async (
   ccInstInfo: ClaudeCodeInstallationInfo,
   patchFilter?: string[] | null
-): Promise<{ edits: PromptEdit[]; results: PatchResult[] }> => {
+): Promise<{
+  edits: PromptEdit[];
+  results: PatchResult[];
+  hashes: [id: string, hash: string][];
+}> => {
   const edits: PromptEdit[] = [];
+  const hashes: [string, string][] = [];
   const results: PatchResult[] = [];
   let program: Buffer | null = null;
-  // Forget edits that were undone since the last apply, or the menu would call
-  // them unapplied from now on.
-  await clearAllAppliedHashes();
 
   for (const entry of await loadSystemPromptsWithRegex(ccInstInfo.version)) {
     const { promptId: id, prompt } = entry;
@@ -291,7 +293,7 @@ const collectPromptEdits = async (
       continue;
     }
     edits.push(edit);
-    await setAppliedHash(id, computeMD5Hash(prompt.content));
+    hashes.push([id, computeMD5Hash(prompt.content)]);
 
     // Skills and reference data can be stored compressed, so not finding them
     // says nothing.
@@ -312,7 +314,7 @@ const collectPromptEdits = async (
           : `${Math.abs(saved)} ${saved > 0 ? 'fewer' : 'more'} chars`,
     });
   }
-  return { edits, results };
+  return { edits, results, hashes };
 };
 
 // ============================================================================
@@ -337,7 +339,10 @@ export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
       )
     );
     if (Object.keys(overrides).length === 0) continue;
-    files[`${theme.id.replace(/[^\w-]/g, '-')}.json`] = {
+    let slug = theme.id.replace(/[^\w-]/g, '-');
+    // "my own" and "my-own" are different themes with the same file name.
+    while (files[`${slug}.json`]) slug += '-2';
+    files[`${slug}.json`] = {
       name: `${theme.name} (tweakcc)`,
       base: base?.id ?? (isLightColor(theme.colors.text) ? 'dark' : 'light'),
       overrides,
@@ -351,9 +356,10 @@ const THEME_PREFIX = `custom:${MOD_NAME}:`;
 /**
  * Keeps the user on their theme. A mod can only add themes, so an edited
  * "Dark mode" exists beside Claude Code's own and has to be selected. `files`
- * are the themes in the mod now; none are left after a restore.
+ * are the themes in the mod now; none are left after a restore. Answers whether
+ * the setting changed.
  */
-export const selectTheme = async (files: string[]): Promise<void> => {
+export const selectTheme = async (files: string[]): Promise<boolean> => {
   const file = claudeSettingsFile();
   const settings = await readClaudeSettings(file);
   let theme = settings.theme;
@@ -364,7 +370,7 @@ export const selectTheme = async (files: string[]): Promise<void> => {
       : path.join(os.homedir(), '.claude.json');
     theme = (await readClaudeSettings(oldFile)).theme;
   }
-  if (typeof theme !== 'string') return;
+  if (typeof theme !== 'string') return false;
 
   const isOurs = theme.startsWith(THEME_PREFIX);
   const id = isOurs ? theme.slice(THEME_PREFIX.length) : theme;
@@ -378,9 +384,10 @@ export const selectTheme = async (files: string[]): Promise<void> => {
         ? id
         : 'dark'
       : theme;
-  if (wanted === theme) return;
+  if (wanted === theme) return false;
   await writeClaudeSettings(file, { ...settings, theme: wanted });
   console.log(`Theme in ${file}: ${theme} is now ${wanted}`);
+  return true;
 };
 
 // ============================================================================
@@ -580,8 +587,9 @@ const deleteModFolder = async (): Promise<boolean> => {
 /** Undoes `applyAsMod`; false when there is nothing to undo. */
 export const removeMod = async (): Promise<boolean> => {
   const removed = await deleteModFolder();
-  if (removed) await selectTheme([]);
-  return removed;
+  // Also without a folder: an earlier restore may have failed halfway.
+  const hadTheme = await selectTheme([]);
+  return removed || hadTheme;
 };
 
 const readRuntime = async (): Promise<string> => {
@@ -639,11 +647,21 @@ const writeMod = async (
   for (const [name, theme] of Object.entries(themes))
     files[`themes/${name}`] = json(theme);
 
-  await deleteModFolder();
-  for (const [name, contents] of Object.entries(files)) {
-    const file = path.join(getModDir(), name);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, contents);
+  // Written elsewhere first, so that a full disk can't leave half a mod where a
+  // working one was. Not inside skills/, where a running Claude Code would load
+  // the unfinished copy.
+  const draft = path.join(getClaudeConfigDir(), `.tweakcc-${process.pid}`);
+  try {
+    for (const [name, contents] of Object.entries(files)) {
+      const file = path.join(draft, name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, contents);
+    }
+    await deleteModFolder();
+    await fs.mkdir(path.dirname(getModDir()), { recursive: true });
+    await fs.rename(draft, getModDir());
+  } finally {
+    await fs.rm(draft, { recursive: true, force: true });
   }
   await selectTheme(Object.keys(themes));
 };
@@ -656,7 +674,10 @@ export const applyAsMod = async (
 ): Promise<ApplyCustomizationResult> => {
   const planned = getPlannedPatches(config, ccInstInfo.version, patchFilter);
   const plannedIds = new Set<string>(planned.map(({ id }) => id));
-  const { edits, results } = await collectPromptEdits(ccInstInfo, patchFilter);
+  const { edits, results, hashes } = await collectPromptEdits(
+    ccInstInfo,
+    patchFilter
+  );
   const themes = plannedIds.has('themes')
     ? buildThemeFiles(config.settings.themes)
     : {};
@@ -668,6 +689,10 @@ export const applyAsMod = async (
     buildModData(config.settings, plannedIds, edits, patchNotes),
     themes
   );
+  // Clearing first forgets edits that were undone since the last apply, or the
+  // menu would call them unapplied from now on.
+  await clearAllAppliedHashes();
+  for (const [id, hash] of hashes) await setAppliedHash(id, hash);
   // Lets the --install-hook check tell when Claude Code was updated since.
   await recordAppliedBinary(
     ccInstInfo.nativeInstallationPath!,
