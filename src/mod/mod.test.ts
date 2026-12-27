@@ -551,6 +551,15 @@ describe('files in the Claude Code folder', () => {
     await expect(installFolder(mod('three'))).rejects.toThrow('EPERM');
     expect(await installed()).toBe('two');
     expect(await fs.readdir(path.dirname(getModDir()))).toEqual(['tweakcc']);
+
+    vi.mocked(fs.rename).mockRestore();
+    const { rm } = fs;
+    vi.spyOn(fs, 'rm').mockImplementation(async (folder, options) => {
+      if (String(folder).endsWith('-old')) throw new Error('EACCES');
+      return rm(folder, options);
+    });
+    await installFolder(mod('four'));
+    expect(await installed()).toBe('four');
   });
 
   const after = async (theme: string | undefined, files: string[]) => {

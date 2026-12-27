@@ -636,7 +636,8 @@ export const installFolder = async (
   const dir = getModDir();
   const hasOld = isModInstalled();
   // Both are next to the mod, because skills/ can be a link to another disk and
-  // a folder can't be renamed across disks.
+  // a folder can't be renamed across disks. Claude Code never loads a folder
+  // whose name starts with a dot.
   const draft = path.join(path.dirname(dir), `.tweakcc-${process.pid}`);
   const old = `${draft}-old`;
   try {
@@ -653,7 +654,10 @@ export const installFolder = async (
       if (hasOld) await fs.rename(old, dir);
       throw error;
     }
-    await fs.rm(old, { recursive: true, force: true });
+    // The new mod is in place, so a leftover is no reason to report a failure.
+    await fs
+      .rm(old, { recursive: true, force: true })
+      .catch(() => console.log(chalk.yellow(`Could not delete ${old}`)));
   } finally {
     await fs.rm(draft, { recursive: true, force: true });
   }
@@ -665,18 +669,17 @@ const writeMod = async (
 ): Promise<void> => {
   const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
   const files: Record<string, string> = {
+    '.claude-plugin/plugin.json': json({
+      name: MOD_NAME,
+      version: '1.0.0',
+      description: 'Your tweakcc customizations. Written by tweakcc --apply.',
+      author: { name: 'Piebald LLC' },
+    }),
     'hooks/hooks.json': json({ modules: ['./register.js'] }),
     ...(await buildCodeFiles(data)),
   };
   for (const [name, theme] of Object.entries(themes))
     files[`themes/${name}`] = json(theme);
-  // Last, because a running Claude Code takes a folder for a mod once it has this.
-  files['.claude-plugin/plugin.json'] = json({
-    name: MOD_NAME,
-    version: '1.0.0',
-    description: 'Your tweakcc customizations. Written by tweakcc --apply.',
-    author: { name: 'Piebald LLC' },
-  });
 
   await installFolder(files);
   await selectTheme(Object.keys(themes));
