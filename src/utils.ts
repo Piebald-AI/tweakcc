@@ -43,24 +43,44 @@ export const verbose = (message: any, ...optionalParams: any[]) => {
   }
 };
 
-export function getCurrentClaudeCodeTheme(): string {
-  try {
-    const ccConfigPath = path.join(os.homedir(), '.claude.json');
-    const ccConfig = JSON.parse(fsSync.readFileSync(ccConfigPath, 'utf8'));
-    return ccConfig.theme || 'dark';
-  } catch {
-    // Do nothing.
-  }
+/** Leads the names of the themes in tweakcc's mod. */
+export const THEME_PREFIX = 'custom:tweakcc:';
 
+/** Where Claude Code keeps the theme: settings.json, or .claude.json before. */
+const themeFiles = (): string[] => {
+  const dir = process.env.CLAUDE_CONFIG_DIR?.trim();
+  return [
+    path.join(dir || path.join(os.homedir(), '.claude'), 'settings.json'),
+    path.join(dir || os.homedir(), '.claude.json'),
+  ];
+};
+
+/** The theme setting as Claude Code spells it. */
+export function readClaudeCodeTheme(): string {
+  for (const file of themeFiles()) {
+    try {
+      const { theme } = JSON.parse(fsSync.readFileSync(file, 'utf8'));
+      if (typeof theme === 'string' && theme) return theme;
+    } catch {
+      // Missing or broken: try the other one.
+    }
+  }
   return 'dark';
 }
 
+export function getCurrentClaudeCodeTheme(): string {
+  return readClaudeCodeTheme().replace(THEME_PREFIX, '');
+}
+
 export function setCurrentClaudeCodeTheme(themeId: string): void {
+  const [settingsFile, oldFile] = themeFiles();
   try {
-    const ccConfigPath = path.join(os.homedir(), '.claude.json');
-    const ccConfig = JSON.parse(fsSync.readFileSync(ccConfigPath, 'utf8'));
+    const settings = JSON.parse(fsSync.readFileSync(settingsFile, 'utf8'));
+    // A theme in settings.json wins, so that is the one to change.
+    const file = settings.theme ? settingsFile : oldFile;
+    const ccConfig = JSON.parse(fsSync.readFileSync(file, 'utf8'));
     ccConfig.theme = themeId;
-    fsSync.writeFileSync(ccConfigPath, JSON.stringify(ccConfig, null, 2));
+    fsSync.writeFileSync(file, JSON.stringify(ccConfig, null, 2));
   } catch {
     // Do nothing.
   }

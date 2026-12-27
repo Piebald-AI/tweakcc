@@ -1213,7 +1213,13 @@ export const loadStringsFile = async (
   try {
     return { file: await downloadStringsFile(version), dataVersion: version };
   } catch (error) {
-    if (!(error instanceof PromptsNotPublishedError)) throw error;
+    // Later versions have no file of their own, so for them it makes no
+    // difference whether GitHub says so or can't be reached.
+    if (
+      !(error instanceof PromptsNotPublishedError) &&
+      compareVersions(version, LAST_EXTRACTED_VERSION) <= 0
+    )
+      throw error;
     const earlier = await findEarlierStringsFile(version);
     if (!earlier) throw error;
     return { file: earlier.file, dataVersion: earlier.version };

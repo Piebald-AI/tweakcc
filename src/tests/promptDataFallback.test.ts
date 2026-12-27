@@ -59,6 +59,16 @@ describe('loadStringsFile', () => {
     expect(dataVersion).toBe('2.1.337');
   });
 
+  it('needs no connection for a version that has no file', async () => {
+    vi.mocked(downloadStringsFile).mockRejectedValue(new Error('offline'));
+    cache({ 'prompts-2.1.337.json': JSON.stringify(file('2.1.337')) });
+    vi.mocked(fs.readdir).mockResolvedValue([
+      'prompts-2.1.337.json',
+    ] as unknown as Awaited<ReturnType<typeof fs.readdir>>);
+    const { dataVersion } = await loadStringsFile('2.1.358');
+    expect(dataVersion).toBe('2.1.337');
+  });
+
   it('falls back to the newest earlier cached file when offline', async () => {
     vi.mocked(downloadStringsFile).mockImplementation(async version => {
       if (version === '2.1.312') throw new PromptsNotPublishedError(version);

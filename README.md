@@ -200,6 +200,7 @@ Some limits to know about:
 
 - tweakcc's prompt files are from Claude Code 2.1.337. An edit has no effect if Anthropic has since reworded the text around it, and `--apply` warns when that looks likely.
 - An edit can't add a new `${...}` expression or change one, and can't add text in front of one that starts a prompt. `--apply` says which edits it skipped.
+- Text added after a `${...}` value that ends a prompt goes to the end of the section that contains the prompt.
 - On Amazon Bedrock, edits to subagent prompts and tool parameter descriptions have no effect and line numbers stay, because its requests are signed before a mod sees them.
 - With a Claude Team or Enterprise login, Claude Code ignores much of what a mod you install yourself does, including prompt edits.
 

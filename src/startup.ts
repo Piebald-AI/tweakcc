@@ -6,7 +6,7 @@ import {
   getPendingCandidates,
 } from './installationDetection';
 import { clearAppliedRecord } from './appliedRecord';
-import { getModDir, removeMod } from './mod/generate';
+import { getModDir, removeMod, retireMod } from './mod/generate';
 import { isAotCompiled } from './nativeInstallationLoader';
 import { doesFileExist } from './utils';
 import {
@@ -189,13 +189,16 @@ export async function completeStartupCheck(
 export async function restoreOriginal(
   ccInstInfo: ClaudeCodeInstallationInfo
 ): Promise<boolean> {
+  // The mod works on older versions too, so it can't outlive a restore of one.
+  if (!ccInstInfo.isAotCompiled) await retireMod();
   const restored = ccInstInfo.isAotCompiled
     ? await removeMod()
     : ccInstInfo.nativeInstallationPath
       ? await restoreNativeBinaryFromBackup(ccInstInfo)
       : await restoreClijsFromBackup(ccInstInfo);
   // What is installed now is stock; nothing tweakcc wrote is left to keep.
-  if (restored) await clearAppliedRecord();
+  // Without a mod, a compiled build is stock whether or not there was one.
+  if (restored || ccInstInfo.isAotCompiled) await clearAppliedRecord();
   return restored;
 }
 

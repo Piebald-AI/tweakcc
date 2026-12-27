@@ -48,7 +48,7 @@ import {
   askYesNo,
 } from './commands';
 import { getPlannedPatches, printApplyPlan } from './applyPlan';
-import { applyAsMod, MOD_PATCH_IDS } from './mod/generate';
+import { applyAsMod, MOD_PATCH_IDS, retireMod } from './mod/generate';
 import { clearAllAppliedHashes } from './systemPromptHashIndex';
 import {
   installSessionStartHook,
@@ -502,6 +502,7 @@ async function handleApplyMode(
     // Apply the customizations
     console.log('Applying customizations...');
     const apply = ccInstInfo.isAotCompiled ? applyAsMod : applyCustomization;
+    if (!ccInstInfo.isAotCompiled) await retireMod();
     const { results } = await apply(config, ccInstInfo, patchFilter);
 
     // Print patch results
@@ -594,11 +595,8 @@ async function handleRestoreMode(): Promise<void> {
 
     // Restore from backup based on installation type
     console.log('Restoring...');
-    if (!(await restoreOriginal(ccInstInfo))) {
-      if (ccInstInfo.isAotCompiled) {
-        console.log('Nothing to restore: no tweakcc mod is installed.');
-        process.exit(0);
-      }
+    const restored = await restoreOriginal(ccInstInfo);
+    if (!restored && !ccInstInfo.isAotCompiled) {
       console.error(
         chalk.red('No backup found. Cannot restore original Claude Code.')
       );
@@ -618,6 +616,10 @@ async function handleRestoreMode(): Promise<void> {
       config.changesApplied = false;
     });
 
+    if (!restored) {
+      console.log('Nothing to restore: no tweakcc mod is installed.');
+      process.exit(0);
+    }
     console.log(chalk.blue('Original Claude Code restored successfully!'));
     console.log(
       chalk.gray(

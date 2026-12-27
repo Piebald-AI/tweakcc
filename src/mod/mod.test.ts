@@ -135,6 +135,27 @@ describe('prompt edits', () => {
     expect(applyEdit(reworded, inside)).toBe(reworded);
   });
 
+  it('does not take an unchanged last value for the end of the text', () => {
+    const before = 'Read ${A} first, then read ${B} as well. ${C}';
+    const after = 'Read ${A} first, then ${A} again. ${C}';
+    expect(
+      applyEdit(
+        'Read a first, then read b as well. c Outro.',
+        buildPromptEdit('x', before, after)
+      )
+    ).toBe('Read a first, then a again. c Outro.');
+  });
+
+  it('does not delete both copies of a line when one was deleted', () => {
+    const line = 'Never guess the path of a file.\n';
+    const before = `# One\n${line}# Two\n${line}The end of this prompt.`;
+    const after = `# One\n${line}# Two\nThe end of this prompt.`;
+    const edit = buildPromptEdit('x', before, after);
+    expect(applyEdit(before, edit)).toBe(after);
+    const reworded = before.replace('# One', '# Uno');
+    expect(applyEdit(reworded, edit)).toBe(reworded);
+  });
+
   it('refuses edits whose result it cannot know', () => {
     const newValue = before.replace('${READ_TOOL}', '${WRITE_TOOL}');
     expect(buildPromptEdit('system-prompt-x', before, newValue)).toBeNull();
@@ -237,7 +258,7 @@ describe('register', () => {
     } as unknown as Parameters<NonNullable<Parameters<On>[2]>>[0];
     const hooks = load({
       toolsets: {
-        sets: { read: ['Read'], plan: ['Grep'], all: '*' },
+        sets: { read: ['Read', 'mcp__a__*'], plan: ['Grep'], all: '*' },
         default: 'read',
         acceptEdits: null,
         plan: 'plan',
@@ -252,8 +273,13 @@ describe('register', () => {
 
     expect(await offered('Read')).toBe(true);
     expect(await offered('Bash')).toBe(false);
+    expect(await offered('mcp__a__find')).toBe(true);
+    expect(await offered('mcp__b__find')).toBe(false);
     await hooks['command.run:toolset']!($, { args: ' all ' }, vi.fn());
     expect(await offered('Bash')).toBe(true);
+    await hooks['command.run:toolset']!($, { args: 'default' }, vi.fn());
+    expect(await offered('Bash')).toBe(false);
+    await hooks['command.run:toolset']!($, { args: 'all' }, vi.fn());
     mode = 'plan';
     await hooks['state.set']!($, {}, vi.fn());
     expect(await offered('Bash')).toBe(false);
@@ -339,17 +365,22 @@ describe('register: features besides prompts', () => {
       file('/a/b/c', 'AGENTS.md'),
       file('/a/b/c/d', 'AGENTS.md'),
     ]);
-    const loaded = [{ path: '/a/b/CLAUDE.md' }, { path: '/a/b/c/d/AGENTS.md' }];
+    const loaded = [
+      { path: '/home/CLAUDE.md', kind: 'user' },
+      { path: '/a/b/CLAUDE.md', kind: 'project' },
+      { path: '/a/b/c/d/AGENTS.md', kind: 'project' },
+    ];
     const answer = (await hook(
       api({ fs: { ancestors } }),
       { instructionFiles: loaded },
       passOn
     )) as { instructionFiles: { path: string }[] };
     expect(answer.instructionFiles.map(({ path }) => path)).toEqual([
-      '/a/b/CLAUDE.md',
-      '/a/b/c/d/AGENTS.md',
+      '/home/CLAUDE.md',
       '/a/AGENTS.md',
+      '/a/b/CLAUDE.md',
       '/a/b/c/AGENTS.md',
+      '/a/b/c/d/AGENTS.md',
     ]);
     // Claude Code rejects the whole lookup over a name like rules.txt.
     expect(ancestors.mock.calls[0]).toEqual([
@@ -534,7 +565,9 @@ describe('files in the Claude Code folder', () => {
   it('keeps the installed mod when the new one cannot take its place', async () => {
     const mod = (text: string) => ({
       'hooks/data0.js': text,
-      '.claude-plugin/plugin.json': '{"name":"tweakcc"}',
+      '.claude-plugin/plugin.json': JSON.stringify({
+        description: 'Your tweakcc customizations. Written by tweakcc --apply.',
+      }),
     });
     const installed = () =>
       fs.readFile(path.join(getModDir(), 'hooks/data0.js'), 'utf8');

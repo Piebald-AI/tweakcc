@@ -385,7 +385,12 @@ export function register(on: On): void {
     on('tool.offer', async ($, e, next) => {
       const allowed =
         toolsets.sets[(await activeToolset($, toolsets, picked)) ?? ''];
-      if (!allowed || allowed === '*' || allowed.includes(e.tool)) {
+      // An entry ending in * allows every tool that starts like it: `mcp__*`.
+      const isAllowed = (entry: string) =>
+        entry.endsWith('*')
+          ? e.tool.startsWith(entry.slice(0, -1))
+          : entry === e.tool;
+      if (!allowed || allowed === '*' || allowed.some(isAllowed)) {
         const answer = await next(e);
         return { ...answer, breakPromptCache: true };
       }
@@ -421,14 +426,20 @@ export function register(on: On): void {
           };
         }
       }
-      if (!names.includes(name))
+      // Unless a toolset has that name, these go back to the mode's toolset.
+      const isReset = !names.includes(name) && /^(default|none)$/.test(name);
+      if (!names.includes(name) && !isReset)
         return {
           text: `${name} is not a toolset. Available: ${names.join(', ')}`,
         };
-      picked = name;
+      picked = isReset ? null : name;
       $.ui.invalidate('tool.offer');
       $.ui.invalidate('ui.render');
-      return { text: `Toolset: ${name}` };
+      return {
+        text: isReset
+          ? 'Toolset cleared; using the mode default.'
+          : `Toolset: ${name}`,
+      };
     });
   }
 
@@ -637,19 +648,27 @@ export function register(on: On): void {
         names: [...standard, ...instructionFiles],
       });
       const loaded = new Set(files.map((file: { path: string }) => file.path));
-      const added: object[] = [];
+      const merged = [...files];
       for (const dir of new Set(found.map(file => file.dir))) {
         const here = found.filter(file => file.dir === dir);
-        if (here.some(({ name }) => standard.includes(name))) continue;
+        // Claude Code reads AGENTS.md by itself when no folder has a CLAUDE.md.
+        const isCovered = ({ name, parts }: AncestorFile) =>
+          standard.includes(name) || loaded.has(parts[0].path);
+        if (here.some(isCovered)) continue;
         const [first] = instructionFiles.flatMap(
           name => here.find(file => file.name === name) ?? []
         );
-        // Claude Code reads AGENTS.md by itself when no folder has a CLAUDE.md.
-        for (const { path, content } of first.parts)
-          if (!loaded.has(path)) added.push({ path, kind: 'project', content });
+        const added = first.parts
+          .filter(({ path }) => !loaded.has(path))
+          .map(({ path, content }) => ({ path, kind: 'project', content }));
+        // Outer folders come first, so that inner ones have the last word.
+        const at = merged.findIndex(
+          file => file.kind === 'project' && file.path.startsWith(`${dir}/`)
+        );
+        merged.splice(at < 0 ? merged.length : at, 0, ...added);
       }
-      return added.length > 0
-        ? { ...answer, instructionFiles: [...files, ...added] }
+      return merged.length > files.length
+        ? { ...answer, instructionFiles: merged }
         : answer;
     });
 
@@ -788,7 +807,7 @@ export function editRequest(
   };
 
   for (const { tool, result } of toolResults(request, toolNames))
-    if (!RETURNS_CONTENT.test(tool)) editBlocks(result, 'content');
+    if (RETURNS_OWN_WORDS.test(tool)) editBlocks(result, 'content');
   editBlocks(request, 'system');
   for (const tool of request.tools ?? []) editSchema(tool.input_schema);
   const isOwn = ({ role }: { role?: string }) => role === 'system';
@@ -807,9 +826,9 @@ export function editRequest(
   return changed;
 }
 
-/** Tools whose results are files, web pages or output, not Claude Code's words. */
-const RETURNS_CONTENT =
-  /^(Read|Bash|PowerShell|Grep|Glob|WebFetch|WebSearch|mcp__.*)$/;
+/** Tools that answer in Claude Code's own words, not with files or output. */
+const RETURNS_OWN_WORDS =
+  /^(Agent|Skill|SendMessage|TodoWrite|ToolSearch|Monitor|ScheduleWakeup|(Enter|Exit)(PlanMode|Worktree)|Task(Create|Update|Stop)|Cron(Create|Delete))$/;
 
 /** Every tool result in the conversation, with the name of its tool. */
 function* toolResults(

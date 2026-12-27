@@ -7,7 +7,6 @@
 
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
@@ -15,6 +14,7 @@ import chalk from 'chalk';
 import { diffLines } from 'diff';
 import stringWidth from 'string-width';
 
+import { readClaudeCodeTheme, THEME_PREFIX } from '../utils';
 import { recordAppliedBinary } from '../appliedRecord';
 import {
   claudeSettingsFile,
@@ -31,11 +31,7 @@ import {
   TWEAKCC_VERSION,
 } from '../patches/index';
 import { InstallationDetectionError } from '../installationDetection';
-import {
-  clearAllAppliedHashes,
-  computeMD5Hash,
-  setAppliedHash,
-} from '../systemPromptHashIndex';
+import { computeMD5Hash, replaceAppliedHashes } from '../systemPromptHashIndex';
 import {
   interpolationSpans,
   loadSystemPromptsWithRegex,
@@ -152,21 +148,18 @@ export const buildSwap = (
     from.shift();
     to.shift();
   }
-  let isOpenEnded = false;
-  if (expressionOf(from.at(-1)) !== null) {
-    if (expressionOf(from.at(-1)) === expressionOf(to.at(-1))) {
-      from.pop();
-      to.pop();
-    } else if (
-      !isWhole ||
-      expressionOf(to.at(-2)) !== expressionOf(from.at(-1))
-    )
-      return null;
-    // Otherwise text was added after the value that ends the prompt. The value
-    // then runs to the end of whatever text the prompt is found in, so this
-    // can't be allowed for an edit that moves or deletes the value.
-    isOpenEnded = true;
-  }
+  const ending = expressionOf(from.at(-1));
+  if (ending !== null && ending === expressionOf(to.at(-1))) {
+    from.pop();
+    to.pop();
+  } else if (
+    ending !== null &&
+    (!isWhole || ending !== expressionOf(to.at(-2)))
+  )
+    return null;
+  // What is left is text added after the value that ends the prompt. The value
+  // then runs to the end of whatever text the prompt is found in, which is why
+  // an edit that moves or deletes the value isn't allowed.
 
   const literalChars = from.reduce(
     (sum, segment) => sum + ('text' in segment ? segment.text.length : 0),
@@ -177,7 +170,7 @@ export const buildSwap = (
   const captured = from.flatMap(segment => expressionOf(segment) ?? []);
   // The same expression can occur twice, but only the last one can take the rest
   // of the text.
-  const last = isOpenEnded ? captured.length - 1 : null;
+  const last = expressionOf(from.at(-1)) !== null ? captured.length - 1 : null;
   const toTokens = to.map((segment, i): Token => {
     if ('text' in segment) return segment.text;
     if (last !== null && i === to.length - 2) return last;
@@ -218,6 +211,8 @@ const buildLineSwaps = (
       from = above ?? below;
       to = above ? above + to : to + below;
     }
+    // Every copy of these lines would change, not only the edited one.
+    if (before.split(from).length > 2) return null;
     swaps.push(buildSwap(from, to, escaped));
   }
   return swaps.every(swap => swap !== null) ? swaps : null;
@@ -281,7 +276,12 @@ const collectPromptEdits = async (
       entry.identifierMap
     ).trim();
     const after = prompt.content.trim();
-    if (before === after) continue;
+    // Also for unedited prompts, so that the menu notices when they are edited.
+    const hash = computeMD5Hash(prompt.content);
+    if (before === after) {
+      hashes.push([id, hash]);
+      continue;
+    }
 
     const edit = buildPromptEdit(id, before, after);
     if (!edit) {
@@ -293,7 +293,7 @@ const collectPromptEdits = async (
       continue;
     }
     edits.push(edit);
-    hashes.push([id, computeMD5Hash(prompt.content)]);
+    hashes.push([id, hash]);
 
     // Skills and reference data can be stored compressed, so not finding them
     // says nothing.
@@ -326,6 +326,8 @@ const isLightColor = (color: string): boolean => {
   return r * 0.299 + g * 0.587 + b * 0.114 > 127;
 };
 
+const themeSlug = (id: string): string => id.replace(/[^\w-]/g, '-');
+
 /** Theme files, by file name, for every theme that differs from stock. */
 export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
   const files: Record<string, unknown> = {};
@@ -339,7 +341,7 @@ export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
       )
     );
     if (Object.keys(overrides).length === 0) continue;
-    let slug = theme.id.replace(/[^\w-]/g, '-');
+    let slug = themeSlug(theme.id);
     // "my own" and "my-own" are different themes with the same file name.
     while (files[`${slug}.json`]) slug += '-2';
     files[`${slug}.json`] = {
@@ -351,8 +353,6 @@ export const buildThemeFiles = (themes: Theme[]): Record<string, unknown> => {
   return files;
 };
 
-const THEME_PREFIX = `custom:${MOD_NAME}:`;
-
 /**
  * Keeps the user on their theme. A mod can only add themes, so an edited
  * "Dark mode" exists beside Claude Code's own and has to be selected. `files`
@@ -360,20 +360,9 @@ const THEME_PREFIX = `custom:${MOD_NAME}:`;
  * the setting changed.
  */
 export const selectTheme = async (files: string[]): Promise<boolean> => {
-  const file = claudeSettingsFile();
-  const settings = await readClaudeSettings(file);
-  let theme = settings.theme;
-  if (!theme) {
-    // Where Claude Code kept the theme before it moved to settings.json.
-    const oldFile = process.env.CLAUDE_CONFIG_DIR?.trim()
-      ? path.join(getClaudeConfigDir(), '.claude.json')
-      : path.join(os.homedir(), '.claude.json');
-    theme = (await readClaudeSettings(oldFile)).theme;
-  }
-  if (typeof theme !== 'string') return false;
-
+  const theme = readClaudeCodeTheme();
   const isOurs = theme.startsWith(THEME_PREFIX);
-  const id = isOurs ? theme.slice(THEME_PREFIX.length) : theme;
+  const id = isOurs ? theme.slice(THEME_PREFIX.length) : themeSlug(theme);
   const isStock = DEFAULT_SETTINGS.themes.some(
     stock => stock.id === id && id !== 'monochrome'
   );
@@ -385,6 +374,8 @@ export const selectTheme = async (files: string[]): Promise<boolean> => {
         : 'dark'
       : theme;
   if (wanted === theme) return false;
+  const file = claudeSettingsFile();
+  const settings = await readClaudeSettings(file);
   await writeClaudeSettings(file, { ...settings, theme: wanted });
   console.log(`Theme in ${file}: ${theme} is now ${wanted}`);
   return true;
@@ -565,22 +556,37 @@ export const buildModData = (
 export const getModDir = (): string =>
   path.join(getClaudeConfigDir(), 'skills', MOD_NAME);
 
-/**
- * Whether the mod folder exists. Refuses to go on with a folder of the same
- * name that tweakcc did not write.
- */
+/** Says that tweakcc wrote the mod folder, beside its name. */
+const MOD_DESCRIPTION =
+  'Your tweakcc customizations. Written by tweakcc --apply.';
+
+/** Whether there is a mod folder that tweakcc wrote. */
+const isModOurs = (): boolean => {
+  try {
+    const file = path.join(getModDir(), '.claude-plugin', 'plugin.json');
+    const manifest = JSON.parse(fsSync.readFileSync(file, 'utf8'));
+    return manifest?.description === MOD_DESCRIPTION;
+  } catch {
+    return false;
+  }
+};
+
+/** Whether the mod is installed. Refuses to go on with a folder of others. */
 const isModInstalled = (): boolean => {
-  const dir = getModDir();
-  if (!fsSync.existsSync(dir)) return false;
-  const manifest = path.join(dir, '.claude-plugin', 'plugin.json');
-  const isOurs =
-    fsSync.existsSync(manifest) &&
-    JSON.parse(fsSync.readFileSync(manifest, 'utf8')).name === MOD_NAME;
-  if (!isOurs)
+  if (isModOurs()) return true;
+  if (fsSync.existsSync(getModDir()))
     throw new InstallationDetectionError(
-      `${dir} was not created by tweakcc. Move it elsewhere and try again.`
+      `${getModDir()} was not created by tweakcc. Move it elsewhere and try again.`
     );
-  return true;
+  return false;
+};
+
+/**
+ * Removes the mod before an older Claude Code is patched or restored, which
+ * would load it as well. Others can use the folder's name there.
+ */
+export const retireMod = async (): Promise<void> => {
+  if (isModOurs()) await removeMod();
 };
 
 /** Undoes `applyAsMod`; false when there is nothing to undo. */
@@ -672,7 +678,7 @@ const writeMod = async (
     '.claude-plugin/plugin.json': json({
       name: MOD_NAME,
       version: '1.0.0',
-      description: 'Your tweakcc customizations. Written by tweakcc --apply.',
+      description: MOD_DESCRIPTION,
       author: { name: 'Piebald LLC' },
     }),
     'hooks/hooks.json': json({ modules: ['./register.js'] }),
@@ -682,7 +688,10 @@ const writeMod = async (
     files[`themes/${name}`] = json(theme);
 
   await installFolder(files);
-  await selectTheme(Object.keys(themes));
+  // The mod is in place, so a broken settings.json is no reason to fail.
+  await selectTheme(Object.keys(themes)).catch(error =>
+    console.log(chalk.yellow(`Could not select your theme: ${error.message}`))
+  );
 };
 
 /** The counterpart of `applyCustomization` for machine-code builds. */
@@ -708,10 +717,7 @@ export const applyAsMod = async (
     buildModData(config.settings, plannedIds, edits, patchNotes),
     themes
   );
-  // Clearing first forgets edits that were undone since the last apply, or the
-  // menu would call them unapplied from now on.
-  await clearAllAppliedHashes();
-  for (const [id, hash] of hashes) await setAppliedHash(id, hash);
+  await replaceAppliedHashes(hashes);
   // Lets the --install-hook check tell when Claude Code was updated since.
   await recordAppliedBinary(
     ccInstInfo.nativeInstallationPath!,
