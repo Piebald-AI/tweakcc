@@ -635,22 +635,23 @@ const writeMod = async (
 ): Promise<void> => {
   const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
   const files: Record<string, string> = {
-    '.claude-plugin/plugin.json': json({
-      name: MOD_NAME,
-      version: '1.0.0',
-      description: 'Your tweakcc customizations. Written by tweakcc --apply.',
-      author: { name: 'Piebald LLC' },
-    }),
     'hooks/hooks.json': json({ modules: ['./register.js'] }),
     ...(await buildCodeFiles(data)),
   };
   for (const [name, theme] of Object.entries(themes))
     files[`themes/${name}`] = json(theme);
+  // Last, because a running Claude Code takes a folder for a mod once it has this.
+  files['.claude-plugin/plugin.json'] = json({
+    name: MOD_NAME,
+    version: '1.0.0',
+    description: 'Your tweakcc customizations. Written by tweakcc --apply.',
+    author: { name: 'Piebald LLC' },
+  });
 
-  // Written elsewhere first, so that a full disk can't leave half a mod where a
-  // working one was. Not inside skills/, where a running Claude Code would load
-  // the unfinished copy.
-  const draft = path.join(getClaudeConfigDir(), `.tweakcc-${process.pid}`);
+  // Written under another name first, so that a full disk can't leave half a mod
+  // where a working one was. It has to be in the same folder: skills/ can be a
+  // link to another disk, and a folder can't be renamed across disks.
+  const draft = path.join(path.dirname(getModDir()), `.tweakcc-${process.pid}`);
   try {
     for (const [name, contents] of Object.entries(files)) {
       const file = path.join(draft, name);
@@ -658,7 +659,6 @@ const writeMod = async (
       await fs.writeFile(file, contents);
     }
     await deleteModFolder();
-    await fs.mkdir(path.dirname(getModDir()), { recursive: true });
     await fs.rename(draft, getModDir());
   } finally {
     await fs.rm(draft, { recursive: true, force: true });

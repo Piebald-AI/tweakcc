@@ -87,6 +87,10 @@ describe('prompt edits', () => {
     const once = applyEdit('Use the Read tool to read files.', edit);
     expect(once).toBe('Read: Use the Read tool to read files.');
     expect(applyEdit(once, edit)).toBe(once);
+    // Something else in front that ends the same way isn't the edit.
+    expect(applyEdit('Note: Use the Read tool to read files.', edit)).toBe(
+      'Note: Read: Use the Read tool to read files.'
+    );
   });
 
   it('adds text after a value that ends the prompt, once', () => {

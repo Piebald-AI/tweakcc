@@ -191,7 +191,12 @@ function findResult(text: string, to: Token[], start: number): Match | null {
   const tokens = typeof to[0] === 'number' ? to.slice(1) : to;
   if (tokens.length === 0) return null;
   const opening = tokens[0] as string;
-  return findTokens(text, tokens, Math.max(0, start - opening.length));
+  const match = findTokens(text, tokens, Math.max(0, start - opening.length));
+  // The same value occurs again further on, which tells what to expect here.
+  const value = typeof to[0] === 'number' ? match?.captures[to[0]] : undefined;
+  return match && value && !text.slice(0, match.start).endsWith(value)
+    ? null
+    : match;
 }
 
 /** Applies `swap` everywhere `text` contains its `from`. */
