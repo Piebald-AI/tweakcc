@@ -1,10 +1,9 @@
 import { spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
-import { CONFIG_DIR, CONFIG_FILE } from './config';
+import { CONFIG_DIR, CONFIG_FILE, getClaudeConfigDir } from './config';
 import { isRecordedBinary, readAppliedRecord } from './appliedRecord';
 import { findClaudeCodeInstallation } from './installationDetection';
 import { TweakccConfig } from './types';
@@ -39,16 +38,15 @@ interface ClaudeSettings {
   [key: string]: unknown;
 }
 
-const claudeSettingsFile = () =>
-  path.join(
-    process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude'),
-    'settings.json'
-  );
+export const claudeSettingsFile = () =>
+  path.join(getClaudeConfigDir(), 'settings.json');
 
 const isTweakccHook = (hook: HookCommand) =>
   !!hook.command?.endsWith(` ${CHECK_FLAG}`);
 
-const readClaudeSettings = async (file: string): Promise<ClaudeSettings> => {
+export const readClaudeSettings = async (
+  file: string
+): Promise<ClaudeSettings> => {
   try {
     const settings: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
     if (!settings || typeof settings !== 'object' || Array.isArray(settings))
@@ -60,7 +58,13 @@ const readClaudeSettings = async (file: string): Promise<ClaudeSettings> => {
   }
 };
 
-const writeClaudeSettings = async (file: string, settings: ClaudeSettings) => {
+export const writeClaudeSettings = async (
+  target: string,
+  settings: ClaudeSettings
+) => {
+  // Renaming over a symlink (settings kept in a dotfiles repository) would
+  // replace the link and leave the real file behind.
+  const file = await fs.realpath(target).catch(() => target);
   await fs.mkdir(path.dirname(file), { recursive: true });
   // Claude Code may read settings.json at any moment; never leave it partial.
   // The replacement keeps the file's permissions (settings can hold secrets):

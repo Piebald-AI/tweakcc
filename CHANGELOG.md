@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Support Claude Code 2.1.339+, which is compiled to machine code, by applying customizations through a Claude Code mod instead of patching the program - @mike1858
+
 ## [v4.5.0](https://github.com/Piebald-AI/tweakcc/releases/tag/v4.5.0) - 2026-12-01
 
 - Add tmux graphics passthrough patch (#1023) - @gergesh

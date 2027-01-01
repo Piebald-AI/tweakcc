@@ -214,6 +214,11 @@ export const setAppliedHash = async (
   await writeAppliedHashIndex(index);
 };
 
+/** Records these prompts as applied, and forgets all others. */
+export const replaceAppliedHashes = async (
+  hashes: [promptId: string, hash: string][]
+): Promise<void> => writeAppliedHashIndex(Object.fromEntries(hashes));
+
 /**
  * Sets all applied hashes to null (used when restoring defaults)
  */

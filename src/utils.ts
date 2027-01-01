@@ -43,24 +43,61 @@ export const verbose = (message: any, ...optionalParams: any[]) => {
   }
 };
 
-export function getCurrentClaudeCodeTheme(): string {
-  try {
-    const ccConfigPath = path.join(os.homedir(), '.claude.json');
-    const ccConfig = JSON.parse(fsSync.readFileSync(ccConfigPath, 'utf8'));
-    return ccConfig.theme || 'dark';
-  } catch {
-    // Do nothing.
-  }
+/** Leads the names of the themes in tweakcc's mod. */
+const THEME_PREFIX = 'custom:tweakcc:';
 
+/** What Claude Code calls a theme of tweakcc's mod. */
+export const modThemeName = (id: string): string =>
+  THEME_PREFIX + encodeURIComponent(id);
+
+/** Where Claude Code keeps the theme: settings.json, or .claude.json before. */
+const themeFiles = (): string[] => {
+  const dir = process.env.CLAUDE_CONFIG_DIR?.trim();
+  return [
+    path.join(dir || path.join(os.homedir(), '.claude'), 'settings.json'),
+    path.join(dir || os.homedir(), '.claude.json'),
+  ];
+};
+
+/** The theme setting as Claude Code spells it. */
+export function readClaudeCodeTheme(): string {
+  for (const file of themeFiles()) {
+    try {
+      const { theme } = JSON.parse(fsSync.readFileSync(file, 'utf8'));
+      if (typeof theme === 'string' && theme) return theme;
+    } catch {
+      // Missing or broken: try the other one.
+    }
+  }
   return 'dark';
 }
 
+export function getCurrentClaudeCodeTheme(): string {
+  const theme = readClaudeCodeTheme();
+  return theme.startsWith(THEME_PREFIX)
+    ? decodeURIComponent(theme.slice(THEME_PREFIX.length))
+    : theme;
+}
+
 export function setCurrentClaudeCodeTheme(themeId: string): void {
+  const [settingsFile, oldFile] = themeFiles();
+  const read = (file: string) =>
+    JSON.parse(fsSync.readFileSync(file, 'utf8')) as { theme?: string };
   try {
-    const ccConfigPath = path.join(os.homedir(), '.claude.json');
-    const ccConfig = JSON.parse(fsSync.readFileSync(ccConfigPath, 'utf8'));
-    ccConfig.theme = themeId;
-    fsSync.writeFileSync(ccConfigPath, JSON.stringify(ccConfig, null, 2));
+    // A theme in settings.json wins, so that is the one to change.
+    const file =
+      fsSync.existsSync(settingsFile) && read(settingsFile).theme
+        ? settingsFile
+        : oldFile;
+    const inMod = path.join(
+      path.dirname(settingsFile),
+      `skills/tweakcc/themes/${encodeURIComponent(themeId)}.json`
+    );
+    const theme = fsSync.existsSync(inMod) ? modThemeName(themeId) : themeId;
+    fsSync.writeFileSync(
+      file,
+      JSON.stringify({ ...read(file), theme }, null, 2)
+    );
   } catch {
     // Do nothing.
   }

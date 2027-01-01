@@ -110,8 +110,7 @@ export function isPatchEnabledByConfig(
     case 'thinker-symbol-speed':
       return (
         config.settings.thinkingStyle.updateInterval !==
-          DEFAULT_SETTINGS.thinkingStyle.updateInterval &&
-        (version == null || compareVersions(version, '2.1.27') < 0)
+        DEFAULT_SETTINGS.thinkingStyle.updateInterval
       );
     case 'thinker-symbol-mirror':
       return (

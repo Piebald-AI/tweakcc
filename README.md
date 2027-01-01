@@ -173,6 +173,37 @@ tweakcc is verified to work with Claude Code **2.1.162.** In newer or earlier ve
 
 You can also create custom patches using tweakcc without having to fork it or open a PR. [`tweakcc adhoc-patch`](#cli-commands) supports using custom scripts that work with native and npm-based installs and that automatically detect your Claude Code installation.
 
+### Claude Code 2.1.339 and later
+
+Claude Code is now compiled to machine code, so there is no `cli.js` left to patch. On these versions, `tweakcc --apply` writes a [mod](https://code.claude.com/docs/en/plugins/mods/overview.md) to `~/.claude/skills/tweakcc/` and leaves the Claude Code program alone. If you set `CLAUDE_CONFIG_DIR`, the mod goes in that folder instead of `~/.claude`. Your customizations keep working after a Claude Code update, and `tweakcc --restore` deletes the folder.
+
+Your existing `config.json` and prompt files work as they are. These features are available:
+
+| Feature                                                                                               | What to know                                                                                                               |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| System prompts, tool descriptions, reminders, skills, subagent prompts                                | Edit the same Markdown files as before. Run `/tweakcc` in Claude Code to see which of your edits the session has used.     |
+| Toolsets                                                                                              | `/toolset`, a default for each permission mode, and the active toolset in the footer                                       |
+| Themes                                                                                                | `--apply` switches you to your version of the theme you use. All of them are in `/theme`, with "(tweakcc)" after the name. |
+| Thinking verbs, format, spinner symbols                                                               | Claude Code redraws at most 10 times a second, so a symbol can't change faster than every 100 ms.                          |
+| Thinking blocks shown without Ctrl+O                                                                  | They aren't shown again for older messages when you resume a conversation.                                                 |
+| User message display, input pattern highlighters                                                      | An inverted highlighter is drawn by swapping its two colors.                                                               |
+| Startup banner, Clawd, "tweakcc patches are applied"                                                  |                                                                                                                            |
+| Subagent models, AGENTS.md and other alternative names                                                | Alternative names have to end in `.md`.                                                                                    |
+| Auto-accept plans, file read limit, line numbers, context limit, Ctrl+G hint, `TWEAKCC_SESSION_COLOR` | A context limit has to be at least 100,000 tokens.                                                                         |
+
+These aren't available yet: input box border, chevron and cursor color, table format, token count rounding, shimmer, `/clear-screen`, `/plan exit`, extra models and longer lists in `/model`, session memory, voice and channels mode, WebFetch User-Agent, rate limit messages, and the switches for the trust dialog, sudo and Ctrl+Z. `--apply` names the ones you have turned on, and the settings menu marks them. `unpack`, `repack`, `adhoc-patch` and the API can't change these versions either. Claude Code has a setting of its own for two more:
+
+- MCP batch size: set `MCP_SERVER_CONNECTION_BATCH_SIZE` before you start Claude Code.
+- Native installer warning: set `DISABLE_INSTALLATION_CHECKS=1`.
+
+Some limits to know about:
+
+- tweakcc's prompt files are from Claude Code 2.1.337. An edit has no effect if Anthropic has since reworded the text around it, and `--apply` warns when that looks likely.
+- An edit can't add a new `${...}` expression or change one, and can't add text in front of one that starts a prompt. `--apply` says which edits it skipped.
+- Text added after a `${...}` value that ends a prompt goes to the end of the section that contains the prompt.
+- On Amazon Bedrock, edits to subagent prompts and tool parameter descriptions have no effect and line numbers stay, because its requests are signed before a mod sees them.
+- With a Claude Team or Enterprise login, Claude Code ignores much of what a mod you install yourself does, including prompt edits.
+
 ## Remote Config
 
 While tweakcc usually works by applying customizations from your local `~/.tweakcc/config.json`, you can optionally pass the `--config-url <http URL>` flag when you use `tweakcc --apply` to have tweakcc fetch config from a remote URL and apply it to your local Claude Code installation. This is useful for testing someone else's config when shared via a Gist or pastebin, for example.

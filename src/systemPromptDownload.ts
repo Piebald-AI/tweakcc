@@ -13,6 +13,9 @@ export class PromptsNotPublishedError extends Error {
   }
 }
 
+/** Versions GitHub had no file for. One run looks for the same ones twice. */
+const unpublishedVersions = new Set<string>();
+
 /**
  * Downloads the strings file for a given CC version from GitHub
  * Checks cache first before downloading
@@ -32,6 +35,9 @@ export async function downloadStringsFile(
     // Cache miss or invalid - proceed to download
   }
 
+  if (unpublishedVersions.has(version))
+    throw new PromptsNotPublishedError(version);
+
   // Construct the GitHub raw URL
   const url = `https://raw.githubusercontent.com/Piebald-AI/tweakcc/refs/heads/main/data/prompts/prompts-${version}.json`;
 
@@ -40,6 +46,7 @@ export async function downloadStringsFile(
     const response = await fetch(url);
 
     if (response.status === 404) {
+      unpublishedVersions.add(version);
       throw new PromptsNotPublishedError(version);
     }
     if (!response.ok) {

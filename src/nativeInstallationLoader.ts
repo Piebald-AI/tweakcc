@@ -16,6 +16,8 @@ import type {
   resolveNixBinaryWrapper as ResolveNixFn,
 } from './nativeInstallation';
 
+import fs from 'node:fs/promises';
+
 import { debug } from './utils';
 
 interface NativeInstallationModule {
@@ -154,4 +156,33 @@ export async function resolveNixBinaryWrapper(
     return null;
   }
   return mod.resolveNixBinaryWrapper(binaryPath);
+}
+
+/**
+ * Whether a native binary is compiled ahead of time by Bun, as Claude Code is
+ * since 2.1.339. Such a build contains machine code and no JavaScript.
+ */
+export async function isAotCompiled(binaryPath: string): Promise<boolean> {
+  const file = await fs.readFile(binaryPath);
+  const magic = 'BUNAOT01';
+  for (
+    let at = file.indexOf(magic);
+    at >= 0;
+    at = file.indexOf(magic, at + 1)
+  ) {
+    // Older builds contain these letters too, inside the part of Bun that
+    // loads compiled programs. Only a real program's header describes a size
+    // and a code range that fit into the file.
+    if (at + 56 > file.length) break;
+    const size = file.readBigUInt64LE(at + 32);
+    const codeOffset = file.readBigUInt64LE(at + 40);
+    const codeSize = file.readBigUInt64LE(at + 48);
+    if (
+      codeSize > 0n &&
+      codeOffset + codeSize <= size &&
+      size <= BigInt(file.length - at)
+    )
+      return true;
+  }
+  return false;
 }

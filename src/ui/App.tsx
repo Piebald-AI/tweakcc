@@ -19,11 +19,7 @@ import {
 import { CONFIG_FILE, SYSTEM_PROMPTS_DIR, updateConfigFile } from '../config';
 import { openInExplorer, revealFileInExplorer } from '../utils';
 import { DEFAULT_SETTINGS } from '../defaultSettings';
-import {
-  restoreNativeBinaryFromBackup,
-  restoreClijsFromBackup,
-} from '../installationBackup';
-import { clearAppliedRecord } from '../appliedRecord';
+import { restoreOriginal } from '../startup';
 
 export const SettingsContext = createContext({
   settings: DEFAULT_SETTINGS,
@@ -31,6 +27,7 @@ export const SettingsContext = createContext({
   updateSettings: (_updateFn: (settings: Settings) => void) => {},
   changesApplied: false,
   ccVersion: '',
+  isAotCompiled: false,
 });
 
 export default function App({
@@ -134,29 +131,24 @@ Please reapply your changes by running \`${invocationCommand} --apply\`.`,
         break;
       case MainMenuItem.RESTORE_ORIGINAL:
         if (startupCheckInfo.ccInstInfo) {
-          // Use the appropriate restore function based on installation type
-          const restorePromise = startupCheckInfo.ccInstInfo
-            .nativeInstallationPath
-            ? restoreNativeBinaryFromBackup(startupCheckInfo.ccInstInfo)
-            : restoreClijsFromBackup(startupCheckInfo.ccInstInfo);
-
-          restorePromise.then(async restored => {
+          const showError = (error: Error) =>
+            setNotification({ message: error.message, type: 'error' });
+          restoreOriginal(startupCheckInfo.ccInstInfo).then(restored => {
             if (!restored) {
               setNotification({
-                message:
-                  'No backup found. Cannot restore original Claude Code.',
+                message: startupCheckInfo.ccInstInfo.isAotCompiled
+                  ? 'Nothing to restore: no tweakcc mod is installed.'
+                  : 'No backup found. Cannot restore original Claude Code.',
                 type: 'error',
               });
               return;
             }
-            // The restored binary is stock; nothing tweakcc wrote is left to keep.
-            await clearAppliedRecord();
             setNotification({
               message: 'Original Claude Code restored successfully!',
               type: 'success',
             });
             updateSettings(() => {});
-          });
+          }, showError);
         }
         break;
       case MainMenuItem.OPEN_CONFIG:
@@ -183,6 +175,7 @@ Please reapply your changes by running \`${invocationCommand} --apply\`.`,
         updateSettings,
         changesApplied: config.changesApplied,
         ccVersion: startupCheckInfo.ccInstInfo?.version || '',
+        isAotCompiled: !!startupCheckInfo.ccInstInfo?.isAotCompiled,
       }}
     >
       <Box flexDirection="column">
@@ -194,6 +187,7 @@ Please reapply your changes by running \`${invocationCommand} --apply\`.`,
             showPiebaldAnnouncement={showPiebaldAnnouncement}
             changesApplied={config.changesApplied}
             invocationCommand={invocationCommand}
+            isAotCompiled={!!startupCheckInfo.ccInstInfo?.isAotCompiled}
           />
         ) : currentView === MainMenuItem.THEMES ? (
           <ThemesView onBack={handleBack} />

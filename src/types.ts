@@ -238,6 +238,8 @@ export interface ClaudeCodeInstallationInfo {
   version: string;
   nativeInstallationPath?: string; // Path to native installation binary
   source: InstallationSource; // How the installation was found
+  /** Machine code without JavaScript to patch; customized through a mod. */
+  isAotCompiled?: boolean;
 }
 
 export interface StartupCheckInfo {
