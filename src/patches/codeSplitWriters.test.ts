@@ -765,6 +765,25 @@ describe('Claude Code 2.1.295 toolsets', () => {
     { name: 'all', allowedTools: '*' as const },
   ];
 
+  it('keeps the Skill tool when the active toolset does not list it', async () => {
+    const { writeToolsets } = await import('./toolsets');
+    const { sources } = onGraph(
+      { '/catalog.js': catalog, '/store.js': store },
+      s => writeToolsets(s, toolsets, 'all')
+    );
+    const run = new Function(
+      `${sources.get('/catalog.js')};${sources.get('/store.js')};` +
+        'globalThis.__tweakccToolset="ro";' +
+        'const tools=[{name:"Read"},{name:"Skill"},{name:"Write"}];const st=new St();' +
+        'const a=st.computeToolPool({toolPermissionContext:{mode:"default"}},tools);' +
+        'const out=[a.tools.map(t=>t.name),globalThis.__tweakccToolsetAllows("Skill"),globalThis.__tweakccToolsetAllows("Write")];' +
+        'delete globalThis.__tweakccToolset;delete globalThis.__tweakccMainToolContext;return out'
+    );
+    // The "ro" toolset lists Read and mcp__* only; Skill is kept anyway so
+    // path-scoped skill auto-loads keep working (#783).
+    expect(run()).toEqual([['Read', 'Skill'], true, false]);
+  });
+
   it('drops tools outside the toolset from the held declared-tool set', async () => {
     const { writeToolsets } = await import('./toolsets');
     // chunk-w00n4xbx: the set of tools already declared in the conversation.
