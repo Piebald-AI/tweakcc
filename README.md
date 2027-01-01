@@ -1519,4 +1519,4 @@ Forks:
 
 [MIT](https://github.com/Piebald-AI/tweakcc/blob/main/LICENSE)
 
-Copyright © 2026 [Piebald LLC](https://piebald.ai).
+Copyright © 2027 [Piebald LLC](https://piebald.ai).
