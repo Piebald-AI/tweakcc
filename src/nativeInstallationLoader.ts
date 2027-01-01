@@ -16,6 +16,7 @@ import type {
   resolveNixBinaryWrapper as ResolveNixFn,
 } from './nativeInstallation';
 
+import { AotCompiledBinaryError, isAotCompiledCorpus } from './aotDetection';
 import { debug } from './utils';
 
 interface NativeInstallationModule {
@@ -154,4 +155,23 @@ export async function resolveNixBinaryWrapper(
     return null;
   }
   return mod.resolveNixBinaryWrapper(binaryPath);
+}
+
+/**
+ * Throws AotCompiledBinaryError when the binary's module table is readable but
+ * every JavaScript record in it is empty. Call it only on a path that already
+ * failed to read JavaScript; otherwise it returns without throwing.
+ */
+export async function throwIfAotCompiledNativeInstallation(
+  nativeInstallationPath: string
+): Promise<void> {
+  const corpus = await extractClaudeJsModulesFromNativeInstallation(
+    nativeInstallationPath
+  );
+  if (corpus && isAotCompiledCorpus(corpus)) {
+    throw new AotCompiledBinaryError(
+      nativeInstallationPath,
+      corpus.modules.filter(module => module.isJavaScript).length
+    );
+  }
 }

@@ -30,6 +30,7 @@ vi.mock('../nativeInstallationLoader', () => ({
   extractClaudeJsFromNativeInstallation: vi.fn(),
   repackNativeInstallation: vi.fn(),
   resolveNixBinaryWrapper: vi.fn().mockResolvedValue(null),
+  throwIfAotCompiledNativeInstallation: vi.fn(),
 }));
 vi.mock('node:fs');
 vi.mock('which', () => ({

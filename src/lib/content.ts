@@ -10,6 +10,7 @@ import * as fs from 'node:fs/promises';
 import {
   extractNativeInstallationModules,
   repackNativeInstallationModuleGraph,
+  throwIfAotCompiledNativeInstallation,
 } from '../nativeInstallationLoader';
 import { replaceFileBreakingHardLinks } from '../utils';
 import { Installation } from './types';
@@ -21,6 +22,11 @@ import { Installation } from './types';
 async function readNativeEntryModule(path: string) {
   const graph = await extractNativeInstallationModules(path);
   const entry = graph?.modules[graph.entryPointIndex];
+  // An AOT build parses as a graph whose entry module is empty; reading it as
+  // content would hand callers an empty string instead of an error.
+  if (!entry || entry.contents.length === 0) {
+    await throwIfAotCompiledNativeInstallation(path);
+  }
   if (!entry) {
     throw new Error(
       `Failed to extract JavaScript from native installation: ${path}`

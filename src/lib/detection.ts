@@ -12,7 +12,8 @@ import {
   findClaudeCodeInstallation,
   getPendingCandidates,
   resolvePathToInstallationType,
-  extractVersion,
+  extractSelectedVersion,
+  throwIfSelectedInstallationIsAot,
 } from '../installationDetection';
 import { readConfigFile, CONFIG_FILE } from '../config';
 import { InstallationPicker } from '../ui/components/InstallationPicker';
@@ -103,7 +104,10 @@ export async function tryDetectInstallation(
     }
 
     // Use the shared version extraction function
-    const version = await extractVersion(resolved.resolvedPath, resolved.kind);
+    const version = await extractSelectedVersion(
+      resolved.resolvedPath,
+      resolved.kind
+    );
 
     return {
       path: resolved.resolvedPath,
@@ -147,6 +151,10 @@ export async function tryDetectInstallation(
     if (!selected) {
       throw new Error('No installation selected.');
     }
+    await throwIfSelectedInstallationIsAot(
+      selected.path,
+      selected.kind === 'npm' ? 'npm-based' : 'native-binary'
+    );
     return selected;
   }
 
