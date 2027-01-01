@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Preserve the Skill tool in the code-split toolset filter so path-scoped skills keep loading when the active toolset omits Skill (#1109) - @DerekGang
+
 ## [v4.5.0](https://github.com/Piebald-AI/tweakcc/releases/tag/v4.5.0) - 2026-12-01
 
 - Add tmux graphics passthrough patch (#1023) - @gergesh

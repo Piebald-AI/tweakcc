@@ -1461,8 +1461,14 @@ const writeToolsetsCodeSplit = (
         planModeToolset
       );
       const filter =
+        // The Skill tool is always kept, even when the active toolset does not
+        // list it: Claude Code auto-loads path-scoped skills
+        // (`.claude/skills/*/SKILL.md` with `paths:`) outside the toolset
+        // filter, and removing Skill breaks that auto-load (#783). Mirrors the
+        // classic patch (#778), which keeps `d.name==="Skill"` in its tool
+        // filters and skips Skill in the canUseTool deny.
         // Entries ending in `*` match by prefix, e.g. `mcp__*` for every MCP tool.
-        `function tweakccToolAllowed(tweakccAllowed,tweakccTool){return tweakccAllowed==="*"||tweakccAllowed.some(tweakccEntry=>tweakccEntry===tweakccTool||tweakccEntry.endsWith("*")&&tweakccTool.startsWith(tweakccEntry.slice(0,-1)))}` +
+        `function tweakccToolAllowed(tweakccAllowed,tweakccTool){return tweakccTool==="Skill"||tweakccAllowed==="*"||tweakccAllowed.some(tweakccEntry=>tweakccEntry===tweakccTool||tweakccEntry.endsWith("*")&&tweakccTool.startsWith(tweakccEntry.slice(0,-1)))}` +
         `const tweakccFilterMemo=new WeakMap;function tweakccFilterTools(tweakccTools,tweakccContext){` +
         `let tweakccState={toolset:globalThis.__tweakccToolset,toolsetAutoMode:null,toolPermissionContext:tweakccContext},` +
         `tweakccName=${fallback},tweakccSets=${toolsetsJSON};` +
