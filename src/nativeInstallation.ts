@@ -671,6 +671,347 @@ const subtractRegions = (
   return result;
 };
 
+// Offsets flag 1 << 11 (Bun HAS_PRELINKED_MODULE_GRAPH): after the startup
+// module count and the module-info string table pointer, a StringPointer to
+// the pre-resolved module graph (JSC::PrelinkedModuleGraph, "PLMG" version 2)
+// and a u32 count with the file index of every graph module
+// (oven-sh/bun StandaloneModuleGraph.rs, Flags::HAS_PRELINKED_MODULE_GRAPH).
+// The graph is the JSC module record of those files: has_module_info is true
+// for them even with an empty module_info body (has_module_info is
+// `!module_info.is_empty() || prelinked_index != u32::MAX`), and the loader
+// builds their records from the graph without parsing the source
+// (`prelinkedGraphFor` / `Bun__createPrelinkedModuleRecordForPipeline` in
+// src/jsc/bindings/ZigGlobalObject.cpp; JSC PrelinkedModuleGraph.h). Clearing a
+// rewritten module's module_info therefore leaves its pre-patch export set
+// live. Detach instead: drop its graph entry and renumber, so the loader parses
+// the new source and every edge into it falls back to resolution by name
+// (`ResolutionKind::Unresolved`; AbstractModuleRecord::prelinkedResolution).
+// A cached import or re-export resolution that merely passes through the
+// rewritten module (A imports x from B, B re-exports x from C, the edge in A
+// points at C as a Binding) is dropped too, or the loader keeps using C's
+// record and never sees B's new source.
+const PRELINKED_MODULE_GRAPH = 1 << 11;
+const PRELINKED_GRAPH_MAGIC = 0x474d4c50; // "PLMG"
+const PRELINKED_GRAPH_VERSION = 2;
+const PRELINKED_NO_MODULE = 0xffffffff;
+const PRELINKED_STAR_NAMESPACE = 0xfffffffe; // PrelinkedModuleGraph::starNamespaceSid
+const PRELINKED_MODULE_WORDS = 10;
+const PRELINKED_EDGE_WORDS = 6;
+
+interface PrelinkedGraphRecord {
+  blobOffset: number;
+  length: number;
+  /**
+   * Start of the graph module index -> file index table in the bun data. The
+   * table keeps its physical capacity (the u32 count before it); the blob
+   * header's module count is the live part and shrinks on every detach.
+   */
+  tableOffset: number;
+}
+
+/** Locates and validates the embedded prelinked module graph record, if any. */
+function findPrelinkedGraphRecord(
+  bunData: Buffer,
+  bunOffsets: BunOffsets,
+  moduleStructSize: number
+): PrelinkedGraphRecord | null {
+  if (!(bunOffsets.flags & PRELINKED_MODULE_GRAPH)) return null;
+  const offsetsStart = bunData.length - SIZEOF_OFFSETS - BUN_TRAILER.length;
+  const fileCount = bunOffsets.modulesPtr.length / moduleStructSize;
+  if (!Number.isInteger(fileCount) || fileCount <= 0) return null;
+  let at = bunOffsets.modulesPtr.offset + bunOffsets.modulesPtr.length;
+  if (bunOffsets.flags & (1 << 5)) at += fileCount * 4;
+  if (bunOffsets.flags & (1 << 6)) {
+    if (at + 4 > offsetsStart) return null;
+    at += 4 + bunData.readUInt32LE(at) * 3 * 4;
+  }
+  if (bunOffsets.flags & (1 << 7)) at += 8;
+  if (bunOffsets.flags & (1 << 8)) at += 4;
+  if (bunOffsets.flags & (1 << 9)) at += 8;
+  if (at + 12 > offsetsStart) return null;
+  const blobOffset = bunData.readUInt32LE(at);
+  const length = bunData.readUInt32LE(at + 4);
+  const count = bunData.readUInt32LE(at + 8);
+  const tableOffset = at + 12;
+  if (length < 16 * 4 || blobOffset + length > offsetsStart) return null;
+  if (tableOffset + count * 4 > offsetsStart) return null;
+  const blob = bunData.subarray(blobOffset, blobOffset + length);
+  if (blob.readUInt32LE(0) !== PRELINKED_GRAPH_MAGIC) return null;
+  if (blob.readUInt32LE(4) !== PRELINKED_GRAPH_VERSION) return null;
+  // The blob header counts the live graph modules; the table keeps its physical
+  // capacity after a detach, so the live count may only be smaller.
+  if (blob.readUInt32LE(12) > count) return null;
+  const modulesOffset = blob.readUInt32LE(32);
+  const requestsOffset = blob.readUInt32LE(36);
+  const importsOffset = blob.readUInt32LE(40);
+  const exportsOffset = blob.readUInt32LE(44);
+  const starExportsOffset = blob.readUInt32LE(48);
+  if (
+    modulesOffset + count * PRELINKED_MODULE_WORDS * 4 > length ||
+    requestsOffset + blob.readUInt32LE(16) * 4 * 4 > length ||
+    importsOffset + blob.readUInt32LE(20) * PRELINKED_EDGE_WORDS * 4 > length ||
+    exportsOffset + blob.readUInt32LE(24) * PRELINKED_EDGE_WORDS * 4 > length ||
+    starExportsOffset + blob.readUInt32LE(28) * 4 > length
+  ) {
+    return null;
+  }
+  for (let i = 0; i < count; i++) {
+    if (bunData.readUInt32LE(tableOffset + i * 4) >= fileCount) return null;
+  }
+  return { blobOffset, length, tableOffset };
+}
+
+/**
+ * Removes the graph entries of `changed` files in place and renumbers every
+ * graph module reference either onto the next module (index - 1) or, for an
+ * edge into a detached module, onto resolution by name. The blob keeps its
+ * length: module records move down one slot, the last slot is cleared, and the
+ * index table's freed tail is filled with `spare`, a file no graph module
+ * stands for (`prelinked_index >= moduleCount` simply reads as "parse it"), or,
+ * when no non-JavaScript file is left for that, with the detached files.
+ * Bun reads each file's last table entry, so a detached file at the tail is
+ * past the live module count and gets parsed.
+ *
+ * The blob header's module count is the live count; the table may hold more
+ * entries than that (an earlier detach left its tail), so a graph this function
+ * already shortened can be detached again.
+ *
+ * An import or re-export whose lookup runs through a detached module loses its
+ * cached resolution too, wherever the binding ends up, and is resolved by name.
+ * Returns false when no changed file is a graph module.
+ */
+function detachPrelinkedGraphModules(
+  buffer: Buffer,
+  record: PrelinkedGraphRecord,
+  changed: ReadonlySet<number>,
+  loaders: readonly number[],
+  fileCount: number
+): boolean {
+  const blob = buffer.subarray(
+    record.blobOffset,
+    record.blobOffset + record.length
+  );
+  const moduleCount = blob.readUInt32LE(12);
+  const requestsOffset = blob.readUInt32LE(36);
+  const requestCount = blob.readUInt32LE(16);
+  const importsOffset = blob.readUInt32LE(40);
+  const importCount = blob.readUInt32LE(20);
+  const exportsOffset = blob.readUInt32LE(44);
+  const exportCount = blob.readUInt32LE(24);
+  const starExportsOffset = blob.readUInt32LE(48);
+  const starExportCount = blob.readUInt32LE(28);
+  const modulesOffset = blob.readUInt32LE(32);
+  const detached: number[] = [];
+  for (let i = 0; i < moduleCount; i++) {
+    if (changed.has(buffer.readUInt32LE(record.tableOffset + i * 4)))
+      detached.push(i);
+  }
+  if (!detached.length) return false;
+
+  // The tail entry stands for no graph module: pick a non-JavaScript file, so
+  // no ESM path ever asks for its record, preferring one the graph does not
+  // name.
+  const inTable = new Set<number>();
+  for (let i = 0; i < moduleCount; i++)
+    inTable.add(buffer.readUInt32LE(record.tableOffset + i * 4));
+  let spare = -1;
+  for (let file = 0; file < fileCount; file++) {
+    if (!inTable.has(file) && loaders[file] !== 1) {
+      spare = file;
+      break;
+    }
+  }
+  if (spare < 0) {
+    for (let file = 0; file < fileCount; file++) {
+      if (!changed.has(file) && loaders[file] !== 1) {
+        spare = file;
+        break;
+      }
+    }
+  }
+  // The files being detached, in table order, for the tail slots when no spare
+  // exists. A file taken from the table would keep a live entry in front of its
+  // tail copy; a detached file has none left.
+  const detachedFiles = detached.map(at =>
+    buffer.readUInt32LE(record.tableOffset + at * 4)
+  );
+
+  const moduleBytes = PRELINKED_MODULE_WORDS * 4;
+  const edgeBytes = PRELINKED_EDGE_WORDS * 4;
+  const renumber = (at: number, moduleIndex: number): number =>
+    moduleIndex > at ? moduleIndex - 1 : moduleIndex;
+
+  // Module record words: firstRequest (2), requestCount (3), firstImport (4),
+  // importCount (5), firstExport (6), exportCount (7), firstStarExport (8),
+  // starExportCount (9).
+  const moduleWord = (moduleIndex: number, word: number): number =>
+    blob.readUInt32LE(modulesOffset + moduleIndex * moduleBytes + word * 4);
+  // The module a module-relative request index names, or no module.
+  const requestedModule = (moduleIndex: number, request: number): number => {
+    if (request >= moduleWord(moduleIndex, 3)) return PRELINKED_NO_MODULE;
+    const at = moduleWord(moduleIndex, 2) + request;
+    if (at >= requestCount) return PRELINKED_NO_MODULE;
+    return blob.readUInt32LE(requestsOffset + at * 16 + 4);
+  };
+  const detachedModules = new Set(detached);
+  // Whether resolving `name` on `moduleIndex` can reach a detached module: the
+  // module itself, or the module an indirect export of that name or a star
+  // export forwards to, followed transitively. A Local export ends the walk.
+  const reachesDetached = (
+    moduleIndex: number,
+    name: number,
+    seen: Set<string>
+  ): boolean => {
+    if (moduleIndex === PRELINKED_NO_MODULE || moduleIndex >= moduleCount)
+      return false;
+    if (detachedModules.has(moduleIndex)) return true;
+    const key = `${moduleIndex}:${name}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const firstExport = moduleWord(moduleIndex, 6);
+    const moduleExportCount = moduleWord(moduleIndex, 7);
+    for (let i = firstExport; i < firstExport + moduleExportCount; i++) {
+      if (i >= exportCount) break;
+      const base = exportsOffset + i * edgeBytes;
+      if (blob.readUInt32LE(base) !== name) continue;
+      const bits = blob.readUInt32LE(base + 8);
+      const kind = bits & 0xff;
+      if (kind === 0) return false; // Local
+      const target = requestedModule(moduleIndex, bits >>> 16);
+      const forwarded = blob.readUInt32LE(base + 4);
+      // `export * as ns from` forwards the target's namespace, not a name.
+      if (kind === 2 || forwarded === PRELINKED_STAR_NAMESPACE)
+        return detachedModules.has(target);
+      return reachesDetached(target, forwarded, seen);
+    }
+    const firstStar = moduleWord(moduleIndex, 8);
+    const moduleStarCount = moduleWord(moduleIndex, 9);
+    for (let i = firstStar; i < firstStar + moduleStarCount; i++) {
+      if (i >= starExportCount) break;
+      const request = blob.readUInt32LE(starExportsOffset + i * 4);
+      if (reachesDetached(requestedModule(moduleIndex, request), name, seen))
+        return true;
+    }
+    return false;
+  };
+  // ResolutionKind::Unresolved keeps the kind and request bits and makes the
+  // runtime resolve the import name on the target by name.
+  const unresolve = (base: number) => {
+    const bits = blob.readUInt32LE(base + 8);
+    blob.writeUInt32LE((bits & 0xffff00ff) >>> 0, base + 8);
+    blob.writeUInt32LE(PRELINKED_NO_MODULE, base + 16);
+    blob.writeUInt32LE(0, base + 20);
+  };
+  // The cached resolution of an edge is only as good as every module the
+  // lookup passed through. Walk each live module's single imports and indirect
+  // or namespace re-exports (a Local export is never resolved through the
+  // cache) before any index moves.
+  for (let moduleIndex = 0; moduleIndex < moduleCount; moduleIndex++) {
+    if (detachedModules.has(moduleIndex)) continue;
+    const firstImport = moduleWord(moduleIndex, 4);
+    for (
+      let i = firstImport;
+      i < firstImport + moduleWord(moduleIndex, 5);
+      i++
+    ) {
+      if (i >= importCount) break;
+      const base = importsOffset + i * edgeBytes;
+      const bits = blob.readUInt32LE(base + 8);
+      const target = requestedModule(moduleIndex, bits >>> 16);
+      const stale =
+        (bits & 0xff) >= 2 // namespace import: only the requested module counts
+          ? detachedModules.has(target)
+          : reachesDetached(target, blob.readUInt32LE(base + 4), new Set());
+      if (stale) unresolve(base);
+    }
+    const firstExport = moduleWord(moduleIndex, 6);
+    for (
+      let i = firstExport;
+      i < firstExport + moduleWord(moduleIndex, 7);
+      i++
+    ) {
+      if (i >= exportCount) break;
+      const base = exportsOffset + i * edgeBytes;
+      const bits = blob.readUInt32LE(base + 8);
+      const kind = bits & 0xff;
+      if (kind === 0) continue;
+      const target = requestedModule(moduleIndex, bits >>> 16);
+      const forwarded = blob.readUInt32LE(base + 4);
+      const stale =
+        kind === 2 || forwarded === PRELINKED_STAR_NAMESPACE
+          ? detachedModules.has(target)
+          : reachesDetached(target, forwarded, new Set());
+      if (stale) unresolve(base);
+    }
+  }
+
+  for (const at of [...detached].reverse()) {
+    for (let i = 0; i < requestCount; i++) {
+      const field = requestsOffset + i * 16 + 4;
+      const moduleIndex = blob.readUInt32LE(field);
+      if (moduleIndex === PRELINKED_NO_MODULE) continue;
+      blob.writeUInt32LE(
+        moduleIndex === at ? PRELINKED_NO_MODULE : renumber(at, moduleIndex),
+        field
+      );
+    }
+    for (let i = 0; i < importCount + exportCount; i++) {
+      const base =
+        i < importCount
+          ? importsOffset + i * edgeBytes
+          : exportsOffset + (i - importCount) * edgeBytes;
+      const field = base + 16;
+      const moduleIndex = blob.readUInt32LE(field);
+      if (moduleIndex === PRELINKED_NO_MODULE) continue;
+      if (moduleIndex === at) {
+        unresolve(base);
+      } else {
+        blob.writeUInt32LE(renumber(at, moduleIndex), field);
+      }
+    }
+    blob.copyWithin(
+      modulesOffset + at * moduleBytes,
+      modulesOffset + (at + 1) * moduleBytes,
+      modulesOffset + moduleCount * moduleBytes
+    );
+    blob.fill(
+      0,
+      modulesOffset + (moduleCount - 1) * moduleBytes,
+      modulesOffset + moduleCount * moduleBytes
+    );
+    buffer.copyWithin(
+      record.tableOffset + at * 4,
+      record.tableOffset + (at + 1) * 4,
+      record.tableOffset + moduleCount * 4
+    );
+  }
+
+  const remaining = moduleCount - detached.length;
+  buffer.writeUInt32LE(remaining, record.blobOffset + 12);
+  for (let i = 0; i < detached.length; i++)
+    buffer.writeUInt32LE(
+      spare >= 0 ? spare : detachedFiles[i],
+      record.tableOffset + (remaining + i) * 4
+    );
+
+  // Every remaining reference has to fit the shortened module list.
+  for (let i = 0; i < requestCount; i++) {
+    const moduleIndex = blob.readUInt32LE(requestsOffset + i * 16 + 4);
+    if (moduleIndex !== PRELINKED_NO_MODULE && moduleIndex >= remaining)
+      throw new Error('Bun prelinked request index survived detachment');
+  }
+  for (let i = 0; i < importCount + exportCount; i++) {
+    const field =
+      (i < importCount
+        ? importsOffset + i * edgeBytes
+        : exportsOffset + (i - importCount) * edgeBytes) + 16;
+    const moduleIndex = blob.readUInt32LE(field);
+    if (moduleIndex !== PRELINKED_NO_MODULE && moduleIndex >= remaining)
+      throw new Error('Bun prelinked edge index survived detachment');
+  }
+  return true;
+}
+
 function serializePreservingNativeBunGraphPayload(
   graph: NativeBunGraph,
   replacements: ReadonlyMap<string, Buffer>
@@ -680,6 +1021,27 @@ function serializePreservingNativeBunGraphPayload(
     parseBunDataBlob(originalPayload);
   let output = Buffer.from(originalPayload);
   const tableOffset = bunOffsets.modulesPtr.offset;
+  // A rewritten module must leave the pre-resolved graph, or the loader keeps
+  // building its record, and its imports and exports, from the patch-before
+  // graph (see findPrelinkedGraphRecord).
+  const graphChanged = new Set<number>();
+  graph.modules.forEach((module, index) => {
+    if (replacements.has(module.name)) graphChanged.add(index);
+  });
+  const prelinkedRecord = findPrelinkedGraphRecord(
+    output,
+    bunOffsets,
+    moduleStructSize
+  );
+  if (prelinkedRecord) {
+    detachPrelinkedGraphModules(
+      output,
+      prelinkedRecord,
+      graphChanged,
+      graph.modules.map(module => module.loader),
+      bunOffsets.modulesPtr.length / moduleStructSize
+    );
+  }
   // Flag bit 4: module sources form one contiguous run (Bun may drop those
   // pages once bytecode is loaded). Bit 5: a u32 source-hash table follows
   // the module table (oven-sh/bun StandaloneModuleGraph).
@@ -1429,7 +1791,9 @@ export function replaceBunModuleSources(
     targets.set(replacement.index, replacement);
   }
   const changed: BunModuleReplacement[] = [];
+  const loaders: number[] = [];
   mapModules(bunData, bunOffsets, moduleStructSize, (module, name, index) => {
+    loaders[index] = module.loader;
     const replacement = targets.get(index);
     if (!replacement) return undefined;
     if (replacement.name !== name) {
@@ -1455,6 +1819,29 @@ export function replaceBunModuleSources(
     throw new Error('Bun replacement index is outside the module table');
   if (!changed.length) return bunData;
 
+  // A rewritten module must leave the pre-resolved graph (see
+  // findPrelinkedGraphRecord); edits keep the payload length.
+  let source = bunData;
+  const prelinkedRecord = findPrelinkedGraphRecord(
+    bunData,
+    bunOffsets,
+    moduleStructSize
+  );
+  if (prelinkedRecord) {
+    const edited = Buffer.from(bunData);
+    if (
+      detachPrelinkedGraphModules(
+        edited,
+        prelinkedRecord,
+        new Set(changed.map(item => item.index)),
+        loaders,
+        bunOffsets.modulesPtr.length / moduleStructSize
+      )
+    ) {
+      source = edited;
+    }
+  }
+
   const offsetsStart = bunData.length - SIZEOF_OFFSETS - BUN_TRAILER.length;
   const addedLength = changed.reduce(
     (sum, item) => sum + item.contents.length + 1,
@@ -1472,8 +1859,8 @@ export function replaceBunModuleSources(
     throw new Error('Bun module table overlaps its trailer');
   }
   const output = Buffer.alloc(bunData.length + addedLength);
-  bunData.copy(output, 0, 0, offsetsStart);
-  bunData.copy(output, newOffsetsStart, offsetsStart);
+  source.copy(output, 0, 0, offsetsStart);
+  source.copy(output, newOffsetsStart, offsetsStart);
   let cursor = offsetsStart;
   for (const replacement of changed) {
     const record =
