@@ -335,7 +335,9 @@ async function resolveScriptSource(scriptArg: string): Promise<string> {
 
   if (ref.startsWith('http://') || ref.startsWith('https://')) {
     console.log(`Fetching script from ${ref}...`);
-    const response = await fetch(ref);
+    const response = await fetch(ref, {
+      signal: AbortSignal.timeout(30_000),
+    });
     if (!response.ok) {
       throw new Error(
         `Failed to fetch script from ${ref}: HTTP ${response.status} ${response.statusText}`
